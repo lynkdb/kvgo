@@ -48,16 +48,16 @@ type Config struct {
 
 type ConfigStorage struct {
 	DataDirectory string `toml:"data_directory" json:"data_directory"`
-	Engine        string `toml:"engine" json:"engine"`
+	Engine        string `toml:"engine"         json:"engine"`
 
 	Stores []*ConfigStore `toml:"stores,omitempty" json:"stores,omitempty"`
 }
 
 type ConfigStore struct {
-	UniId      string `toml:"uni_id" json:"uni_id"`
+	UniId      string `toml:"uni_id"         json:"uni_id"`
 	Name       string `toml:"name,omitempty" json:"name,omitempty"`
-	Engine     string `toml:"engine" json:"engine"`
-	Mountpoint string `toml:"mountpoint" json:"mountpoint"`
+	Engine     string `toml:"engine"         json:"engine"`
+	Mountpoint string `toml:"mountpoint"     json:"mountpoint"`
 
 	StoreId uint64 `toml:"store_id" json:"store_id"`
 
@@ -82,16 +82,16 @@ type ConfigStoreSetupMeta struct {
 }
 
 type ConfigTLSCertificate struct {
-	ServerKeyFile  string `toml:"server_key_file" json:"server_key_file"`
-	ServerKeyData  string `toml:"server_key_data" json:"server_key_data"`
+	ServerKeyFile  string `toml:"server_key_file"  json:"server_key_file"`
+	ServerKeyData  string `toml:"server_key_data"  json:"server_key_data"`
 	ServerCertFile string `toml:"server_cert_file" json:"server_cert_file"`
 	ServerCertData string `toml:"server_cert_data" json:"server_cert_data"`
 }
 
 type ConfigServer struct {
-	ID          string                `toml:"id" json:"id"`
-	Bind        string                `toml:"bind" json:"bind"`
-	AccessKey   *inauth.AccessKey     `toml:"access_key" json:"access_key"`
+	ID          string                `toml:"id"                      json:"id"`
+	Bind        string                `toml:"bind"                    json:"bind"`
+	AccessKey   *inauth.AccessKey     `toml:"access_key"              json:"access_key"`
 	AuthTLSCert *ConfigTLSCertificate `toml:"auth_tls_cert,omitempty" json:"auth_tls_cert,omitempty"`
 
 	HttpPort uint16 `toml:"http_port,omitempty" json:"http_port,omitempty"`
@@ -107,21 +107,21 @@ type ConfigServer struct {
 
 type ConfigPerformance struct {
 	WriteBufferSize int `toml:"write_buffer_size" json:"write_buffer_size" desc:"in MiB, default to 8"`
-	BlockCacheSize  int `toml:"block_cache_size" json:"block_cache_size" desc:"in MiB, default to 32"`
-	MaxTableSize    int `toml:"max_table_size" json:"max_table_size" desc:"in MiB, default to 8"`
-	MaxOpenFiles    int `toml:"max_open_files" json:"max_open_files" desc:"default to 500"`
+	BlockCacheSize  int `toml:"block_cache_size"  json:"block_cache_size"  desc:"in MiB, default to 32"`
+	MaxTableSize    int `toml:"max_table_size"    json:"max_table_size"    desc:"in MiB, default to 8"`
+	MaxOpenFiles    int `toml:"max_open_files"    json:"max_open_files"    desc:"default to 500"`
 }
 
 type ConfigFeature struct {
 	WriteMetaDisable bool   `toml:"write_meta_disable" json:"write_meta_disable"`
-	WriteLogDisable  bool   `toml:"write_log_disable" json:"write_log_disable"`
-	Compression      string `toml:"compression" json:"compression"`
+	WriteLogDisable  bool   `toml:"write_log_disable"  json:"write_log_disable"`
+	Compression      string `toml:"compression"        json:"compression"`
 }
 
 type ConfigTransferSource struct {
-	Addr      string               `toml:"addr" json:"addr"`
-	Database  string               `toml:"database" json:"database"`
-	AccessKey *inauth.AccessKey    `toml:"access_key" json:"access_key"`
+	Addr      string               `toml:"addr"              json:"addr"`
+	Database  string               `toml:"database"          json:"database"`
+	AccessKey *inauth.AccessKey    `toml:"access_key"        json:"access_key"`
 	Options   *kvapi.ClientOptions `toml:"options,omitempty" json:"options,omitempty"`
 }
 

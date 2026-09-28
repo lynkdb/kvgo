@@ -77,7 +77,12 @@ func (it *dbServer) jobReplicaRebalanceSetup(force bool) error {
 
 				if kvapi.AttrAllow(rep.Action, kReplicaSetup_MoveIn) {
 					rep.Action, chg = kReplicaSetup_In, true
-					it.auditLogger.Put("rebalance", "shard %d, rep %d, move-in done", shard.Id, rep.Id)
+					it.auditLogger.Put(
+						"rebalance",
+						"shard %d, rep %d, move-in done",
+						shard.Id,
+						rep.Id,
+					)
 				}
 
 				if kvapi.AttrAllow(rep.Action, kReplicaSetup_In) &&
@@ -293,8 +298,15 @@ func (it *dbServer) jobReplicaRebalanceSetup(force bool) error {
 
 				if diffAbs < moveSize { //&&
 					// diffRatio < kReplicaRebalance_StoreCapacityThreshold {
-					hlog.Printf("debug", "db %s, skip free-ratio %.4f, free-size %d MiB, store %d -> %d",
-						tm.data.Name, diffRatio, diffAbs, hotStore.status.Id, coldStore.status.Id)
+					hlog.Printf(
+						"debug",
+						"db %s, skip free-ratio %.4f, free-size %d MiB, store %d -> %d",
+						tm.data.Name,
+						diffRatio,
+						diffAbs,
+						hotStore.status.Id,
+						coldStore.status.Id,
+					)
 					break
 				}
 
@@ -303,8 +315,15 @@ func (it *dbServer) jobReplicaRebalanceSetup(force bool) error {
 
 				if re := tryMove(tm, mapData, hotStore, coldStore); re != nil {
 
-					hlog.Printf("info", "db %s, hit free-ratio %.4f, free-size %d MiB, store %d -> %d HIT",
-						tm.data.Name, diffRatio, diffAbs, hotStore.status.Id, coldStore.status.Id)
+					hlog.Printf(
+						"info",
+						"db %s, hit free-ratio %.4f, free-size %d MiB, store %d -> %d HIT",
+						tm.data.Name,
+						diffRatio,
+						diffAbs,
+						hotStore.status.Id,
+						coldStore.status.Id,
+					)
 
 					return re
 				}
@@ -364,7 +383,15 @@ func (it *dbServer) jobReplicaRebalanceSetup(force bool) error {
 			return
 		}
 
-		trep, err := NewDatabase(store, tm.data.Id, tm.data.Name, reEntry.shard.Id, reEntry.dstReplica.Id, tm.cfg, tm.incrMgr)
+		trep, err := NewDatabase(
+			store,
+			tm.data.Id,
+			tm.data.Name,
+			reEntry.shard.Id,
+			reEntry.dstReplica.Id,
+			tm.cfg,
+			tm.incrMgr,
+		)
 		if err != nil {
 			return
 		}

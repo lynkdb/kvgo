@@ -119,7 +119,9 @@ func Test_ServiceApi_Base(t *testing.T) {
 
 	//
 	for _, n := range []int{1, 2, 3} {
-		tbl.Write(kvapi.NewWriteRequest([]byte(fmt.Sprintf("%04d", n)), []byte(fmt.Sprintf("%v", n))))
+		tbl.Write(
+			kvapi.NewWriteRequest([]byte(fmt.Sprintf("%04d", n)), []byte(fmt.Sprintf("%v", n))),
+		)
 	}
 
 	// Range
@@ -194,7 +196,9 @@ func Test_ServiceApi_Base(t *testing.T) {
 
 	// Write Expired
 	{
-		if rs := tbl.Write(kvapi.NewWriteRequest([]byte("0001"), []byte("ttl")).SetTTL(500)); !rs.OK() {
+		if rs := tbl.Write(
+			kvapi.NewWriteRequest([]byte("0001"), []byte("ttl")).SetTTL(500),
+		); !rs.OK() {
 			t.Fatal("Write Expirted ER!")
 		}
 		if rs := tbl.Read(kvapi.NewReadRequest([]byte("0001"))); !rs.OK() {
@@ -272,7 +276,10 @@ func Test_ServiceApi_Base(t *testing.T) {
 		} else {
 			t.Fatal("Write PrevIncrId ER!")
 		}
-		if rs := tbl.Read(kvapi.NewReadRequest(key)); rs.OK() && rs.Meta().IncrId == req.Meta.IncrId {
+		if rs := tbl.Read(
+			kvapi.NewReadRequest(key),
+		); rs.OK() &&
+			rs.Meta().IncrId == req.Meta.IncrId {
 			t.Log("Write PrevIncrId OK")
 		} else {
 			t.Fatalf("Write PrevIncrId Check ER! %d", rs.Meta().IncrId)

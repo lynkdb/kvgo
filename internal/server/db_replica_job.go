@@ -82,7 +82,14 @@ func (it *dbReplica) _jobCleanTTL() error {
 
 		if batch.Len() >= 10000 {
 
-			hlog.Printf("info", "database %s, ttl clean %d, stats %d/%d", it.dbName, batch.Len(), statsKeys, statsRawKeys)
+			hlog.Printf(
+				"info",
+				"database %s, ttl clean %d, stats %d/%d",
+				it.dbName,
+				batch.Len(),
+				statsKeys,
+				statsRawKeys,
+			)
 
 			if ss := batch.Apply(nil); !ss.OK() {
 				hlog.Printf("info", "database %s, ttl clean fail %s", it.dbName, ss.Error().Error())
@@ -93,7 +100,14 @@ func (it *dbReplica) _jobCleanTTL() error {
 	}
 
 	if batch.Len() > 0 {
-		hlog.Printf("info", "database %s, ttl clean %d, stats %d/%d", it.dbName, batch.Len(), statsKeys, statsRawKeys)
+		hlog.Printf(
+			"info",
+			"database %s, ttl clean %d, stats %d/%d",
+			it.dbName,
+			batch.Len(),
+			statsKeys,
+			statsRawKeys,
+		)
 		if ss := batch.Apply(nil); !ss.OK() {
 			hlog.Printf("info", "database %s, ttl clean fail %s", it.dbName, ss.Error().Error())
 			return ss.Error()
@@ -136,7 +150,10 @@ func (it *dbReplica) _jobCleanLog() error {
 			break
 		}
 
-		if logMeta, err := kvapi.LogDecode(iter.Value()); err == nil && logMeta.Created >= retenTime {
+		if logMeta, err := kvapi.LogDecode(
+			iter.Value(),
+		); err == nil &&
+			logMeta.Created >= retenTime {
 			break
 		} else {
 			retenId = logMeta.Id
@@ -147,10 +164,21 @@ func (it *dbReplica) _jobCleanLog() error {
 
 		if batch.Len() >= 10000 {
 
-			hlog.Printf("info", "database %s, log-ttl clean %d, stats %d", it.dbName, batch.Len(), statsKeys)
+			hlog.Printf(
+				"info",
+				"database %s, log-ttl clean %d, stats %d",
+				it.dbName,
+				batch.Len(),
+				statsKeys,
+			)
 
 			if ss := batch.Apply(nil); !ss.OK() {
-				hlog.Printf("info", "database %s, log-ttl clean fail %s", it.dbName, ss.Error().Error())
+				hlog.Printf(
+					"info",
+					"database %s, log-ttl clean fail %s",
+					it.dbName,
+					ss.Error().Error(),
+				)
 				return ss.Error()
 			}
 			batch.Clear()
@@ -251,8 +279,15 @@ func (it *dbReplica) _jobLogPull(
 				if diff < 0.8 {
 					logPullState.FullScan = true
 					logPullState.SrcKeyOffset = nil
-					hlog.Printf("info", "database %s, shard %d, replica %d <- %d, diff %.2f, reset fullscan",
-						tm.data.Name, it.shardId, it.replicaId, src.replicaId, diff)
+					hlog.Printf(
+						"info",
+						"database %s, shard %d, replica %d <- %d, diff %.2f, reset fullscan",
+						tm.data.Name,
+						it.shardId,
+						it.replicaId,
+						src.replicaId,
+						diff,
+					)
 				}
 			}
 		}
@@ -275,7 +310,11 @@ func (it *dbReplica) _jobLogPull(
 			logPullState.FullScan = true
 			logPullState.SrcKeyOffset = nil
 			logPullState.SrcLogOffset = rs1.LogOffset
-			testPrintf("log-pull %d -> %d delta skip, try full sync ...", src.replicaId, it.replicaId)
+			testPrintf(
+				"log-pull %d -> %d delta skip, try full sync ...",
+				src.replicaId,
+				it.replicaId,
+			)
 			break
 		}
 
@@ -385,7 +424,10 @@ func (it *dbReplica) _jobLogPull(
 			return err
 		}
 
-		jsonPrint(fmt.Sprintf("log-pull %d -> %d, full offset", src.replicaId, it.replicaId), logPullState)
+		jsonPrint(
+			fmt.Sprintf("log-pull %d -> %d, full offset", src.replicaId, it.replicaId),
+			logPullState,
+		)
 
 		fetchNum += int64(len(rs2.Items))
 

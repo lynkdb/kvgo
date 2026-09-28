@@ -76,7 +76,12 @@ func newServiceStatus(code uint32, msg string) *kvapi.Status {
 	}
 }
 
-func resultSetAppend(rs *kvapi.ResultSet, key []byte, meta *kvapi.Meta, val []byte) (*kvapi.KeyValue, error) {
+func resultSetAppend(
+	rs *kvapi.ResultSet,
+	key []byte,
+	meta *kvapi.Meta,
+	val []byte,
+) (*kvapi.KeyValue, error) {
 	item := &kvapi.KeyValue{
 		Key:   key,
 		Meta:  meta,

@@ -171,7 +171,12 @@ func NewDatabase(
 	if rs := dt.store.Get(keySysInstanceId, nil); rs.OK() {
 		dt.dbId = string(rs.Bytes())
 		if dt.dbId != dbId && dbId != "" {
-			return nil, fmt.Errorf("database id conflict, db %s, mem %s, store info %v", dt.dbId, dbId, *dt.store.Info())
+			return nil, fmt.Errorf(
+				"database id conflict, db %s, mem %s, store info %v",
+				dt.dbId,
+				dbId,
+				*dt.store.Info(),
+			)
 		}
 	} else {
 		if rs.NotFound() {
@@ -376,7 +381,12 @@ func (it *dbReplica) Close() error {
 				}); !rs.OK() {
 				hlog.Printf("info", "db error %s", rs.ErrorMessage())
 			} else {
-				hlog.Printf("info", "kvgo database %s, flush log-id offset %d", it.dbName, it.verCutset)
+				hlog.Printf(
+					"info",
+					"kvgo database %s, flush log-id offset %d",
+					it.dbName,
+					it.verCutset,
+				)
 			}
 		}
 	}

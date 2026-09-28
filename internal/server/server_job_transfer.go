@@ -218,7 +218,8 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 					continue
 				}
 
-				if locMeta, ok := locMetas[string(item.Key)]; ok && locMeta.Updated >= item.Meta.Updated {
+				if locMeta, ok := locMetas[string(item.Key)]; ok &&
+					locMeta.Updated >= item.Meta.Updated {
 					if locMeta.Updated == item.Meta.Updated {
 						jobOffset.Stats.MergeSkip += 1
 					} else if locMeta.Updated > item.Meta.Updated {
@@ -327,7 +328,11 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 				jobEntry.inOffset.LogToken = rs.NextOffsetToken
 				jobEntry.inOffset.FullScan = true
 				jobEntry.inOffset.KeyOffset = nil
-				hlog.Printf("info", "internal log-range out-range %s", string(jsonEncode(jobEntry.inOffset)))
+				hlog.Printf(
+					"info",
+					"internal log-range out-range %s",
+					string(jsonEncode(jobEntry.inOffset)),
+				)
 				break
 			}
 
@@ -339,7 +344,8 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 
 			var logMetas = map[string]*kvapi.LogMeta{}
 			for _, logMeta := range rs.Items {
-				if meta, ok := logMetas[string(logMeta.Key)]; !ok || logMeta.Version > meta.Version {
+				if meta, ok := logMetas[string(logMeta.Key)]; !ok ||
+					logMeta.Version > meta.Version {
 					logMetas[string(logMeta.Key)] = logMeta
 				}
 			}
@@ -352,7 +358,11 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 
 			jobEntry.inOffset.LogToken = rs.NextOffsetToken
 
-			if ss := it.dbSystem.store.Put(jobStorKey, jsonEncode(jobEntry.inOffset), nil); !ss.OK() {
+			if ss := it.dbSystem.store.Put(
+				jobStorKey,
+				jsonEncode(jobEntry.inOffset),
+				nil,
+			); !ss.OK() {
 				return ss.Error()
 			}
 		}
@@ -406,7 +416,11 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 				}
 			}
 
-			if ss := it.dbSystem.store.Put(jobStorKey, jsonEncode(jobEntry.inOffset), nil); !ss.OK() {
+			if ss := it.dbSystem.store.Put(
+				jobStorKey,
+				jsonEncode(jobEntry.inOffset),
+				nil,
+			); !ss.OK() {
 				return ss.Error()
 			}
 		}
@@ -414,7 +428,13 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 		jobEntry.inOffset.Updated = tn
 
 		if n := (jobEntry.inOffset.Stats.FullDataFlush + jobEntry.inOffset.Stats.DeltaDataFlush) - prevDataFlush; n > 0 {
-			hlog.Printf("info", "job-transfer %s, flush %d, offsets %s", job.UniId, n, string(jsonEncode(jobEntry.inOffset)))
+			hlog.Printf(
+				"info",
+				"job-transfer %s, flush %d, offsets %s",
+				job.UniId,
+				n,
+				string(jsonEncode(jobEntry.inOffset)),
+			)
 		}
 
 		return nil
@@ -433,7 +453,12 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 
 		c, err := jobEntry.Source.newClient()
 		if err != nil {
-			hlog.Printf("info", "jobEntryansfer source %s, connect fail %s", jobEntry.Source.Addr, err.Error())
+			hlog.Printf(
+				"info",
+				"jobEntryansfer source %s, connect fail %s",
+				jobEntry.Source.Addr,
+				err.Error(),
+			)
 			continue
 		}
 

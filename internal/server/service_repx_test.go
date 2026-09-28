@@ -277,7 +277,9 @@ func testServiceApi(t *testing.T, c kvapi.Client, clients []kvapi.Client) {
 	// Write Expired
 	{
 		for i1, c1 := range clients {
-			if rs := c.Write(kvapi.NewWriteRequest([]byte("0001"), []byte("ttl")).SetTTL(100)); !rs.OK() {
+			if rs := c.Write(
+				kvapi.NewWriteRequest([]byte("0001"), []byte("ttl")).SetTTL(100),
+			); !rs.OK() {
 				t.Fatal("Write Expirted ER!")
 			}
 			if rs := c1.Read(kvapi.NewReadRequest([]byte("0001"))); !rs.OK() {
@@ -292,7 +294,9 @@ func testServiceApi(t *testing.T, c kvapi.Client, clients []kvapi.Client) {
 			} else {
 				t.Logf("Write Expirted OK")
 			}
-			if rs := c1.Range(kvapi.NewRangeRequest([]byte("0000"), []byte("0001z"))); !rs.NotFound() {
+			if rs := c1.Range(
+				kvapi.NewRangeRequest([]byte("0000"), []byte("0001z")),
+			); !rs.NotFound() {
 				t.Fatalf("Write Expirted ER! Range %v", rs)
 			} else {
 				t.Logf("Write Expirted OK")
@@ -320,7 +324,10 @@ func testServiceApi(t *testing.T, c kvapi.Client, clients []kvapi.Client) {
 			t.Logf("Write IncrId OK, incr-id %d", rs.Meta().IncrId)
 		}
 		for _, c1 := range clients {
-			if rs := c1.Read(kvapi.NewReadRequest(key)); !rs.OK() || rs.Items[0].Meta.IncrId != 1000 {
+			if rs := c1.Read(
+				kvapi.NewReadRequest(key),
+			); !rs.OK() ||
+				rs.Items[0].Meta.IncrId != 1000 {
 				t.Fatalf("Read IncrId ER! %s", rs.ErrorMessage())
 			} else {
 				t.Logf("Read IncrId OK, incr-id %d", rs.Meta().IncrId)
@@ -338,7 +345,10 @@ func testServiceApi(t *testing.T, c kvapi.Client, clients []kvapi.Client) {
 		}
 		if false {
 			for _, c1 := range clients {
-				if rs := c1.Read(kvapi.NewReadRequest(key)); !rs.OK() || rs.Items[0].Meta.IncrId <= 1000 {
+				if rs := c1.Read(
+					kvapi.NewReadRequest(key),
+				); !rs.OK() ||
+					rs.Items[0].Meta.IncrId <= 1000 {
 					t.Fatal("Write-2 IncrId ER!")
 				} else {
 					t.Logf("Write-2 IncrId OK, incr-id %d", rs.Meta().IncrId)
@@ -362,7 +372,10 @@ func testServiceApi(t *testing.T, c kvapi.Client, clients []kvapi.Client) {
 				t.Fatalf("Write PrevIncrId ER! %s", rs.StatusMessage)
 			}
 			for _, c1 := range clients {
-				if rs := c1.Read(kvapi.NewReadRequest(key)); rs.OK() && rs.Meta().IncrId == req.Meta.IncrId {
+				if rs := c1.Read(
+					kvapi.NewReadRequest(key),
+				); rs.OK() &&
+					rs.Meta().IncrId == req.Meta.IncrId {
 					t.Log("Write PrevIncrId OK")
 				} else {
 					t.Fatalf("Write PrevIncrId Check ER! %d", rs.Meta().IncrId)
@@ -543,7 +556,10 @@ var (
 	testServiceApiMut sync.Mutex
 )
 
-func test_ServiceApi_RepX_Open(name string, args ...interface{}) (*testServiceApiRepXSession, error) {
+func test_ServiceApi_RepX_Open(
+	name string,
+	args ...interface{},
+) (*testServiceApiRepXSession, error) {
 
 	testServiceApiMut.Lock()
 	defer testServiceApiMut.Unlock()

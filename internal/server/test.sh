@@ -13,4 +13,3 @@ go test -run=Test_DatabaseJob_Clean .
 go test -run=Test_ServiceApi_Base .
 
 go test -run=Test_ServiceApi_RepX .
-

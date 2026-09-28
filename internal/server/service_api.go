@@ -53,7 +53,9 @@ func (it *serviceApiImpl) Write(
 		return it.dbServer.apiWrite(req, hit), nil
 	}
 
-	return newResultSetWithServerError(fmt.Sprintf("db(%s) write: server not ready", req.Database)), nil
+	return newResultSetWithServerError(
+		fmt.Sprintf("db(%s) write: server not ready", req.Database),
+	), nil
 }
 
 func (it *serviceApiImpl) Delete(

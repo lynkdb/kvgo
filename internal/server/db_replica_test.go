@@ -79,11 +79,13 @@ func Test_DatabaseReplica_Task(t *testing.T) {
 
 		tn := timesec()
 
-		tm.iterStatusDisplay(func(shard *kvapi.DatabaseMap_Shard, shardStatus string, repStatus []string) {
-			t.Logf("#%d, shard % 4d %s %ds, replica status [%s], key %v",
-				r, shard.Id, shardStatus, tn-shard.Updated,
-				strings.Join(repStatus, "] ["), shard.LowerKey)
-		})
+		tm.iterStatusDisplay(
+			func(shard *kvapi.DatabaseMap_Shard, shardStatus string, repStatus []string) {
+				t.Logf("#%d, shard % 4d %s %ds, replica status [%s], key %v",
+					r, shard.Id, shardStatus, tn-shard.Updated,
+					strings.Join(repStatus, "] ["), shard.LowerKey)
+			},
+		)
 
 		sess.db.jobReplicaRebalanceSetup(true)
 	}

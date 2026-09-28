@@ -46,7 +46,10 @@ func Test_AdminAPI(t *testing.T) {
 			Name:   "test",
 			Engine: storage.DefaultDriver,
 		})
-		if rs := sess.ac.Exec(req); !rs.Status.OK() && rs.Status.Code != lynkapi.StatusCode_Conflict {
+		if rs := sess.ac.Exec(
+			req,
+		); !rs.Status.OK() &&
+			rs.Status.Code != lynkapi.StatusCode_Conflict {
 			t.Fatal(rs.Status.Err())
 		} else if rs.Status.OK() {
 			t.Logf("database create ok, meta %v", *rs.Data)
@@ -197,7 +200,11 @@ func Test_ServiceApi_SystemDbAuth(t *testing.T) {
 		br := &kvapi.BatchRequest{
 			Database: sysDatabaseName,
 			Items: []*kvapi.RequestUnion{
-				{Value: &kvapi.RequestUnion_Write{Write: kvapi.NewWriteRequest(sysKey, []byte("deny"))}},
+				{
+					Value: &kvapi.RequestUnion_Write{
+						Write: kvapi.NewWriteRequest(sysKey, []byte("deny")),
+					},
+				},
 			},
 		}
 		// Batch maps any valid() failure to Status_InvalidArgument, so assert

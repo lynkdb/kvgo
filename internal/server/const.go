@@ -334,7 +334,9 @@ func keySysIncrCutset(ns string) []byte {
 }
 
 func keySysLogPullOffset(dstReplicaId, srcReplicaId uint64) []byte {
-	return append([]byte{nsKeySys}, []byte(fmt.Sprintf("log-pull:offset:%020d:%020d", dstReplicaId, srcReplicaId))...)
+	return append(
+		[]byte{nsKeySys},
+		[]byte(fmt.Sprintf("log-pull:offset:%020d:%020d", dstReplicaId, srcReplicaId))...)
 }
 
 func nsSysStore(uniId string) []byte {

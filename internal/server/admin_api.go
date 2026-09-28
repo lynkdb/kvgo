@@ -402,23 +402,23 @@ func (it *AdminService) JobList(
 }
 
 type JobUpdateTransferRequest struct {
-	UniId                 string                  `json:"uni_id" x_attrs:"primary_key"`
-	Action                string                  `json:"action" x_attrs:"create_required" x_enums:"enable,disable" x_value_limits:"enable"`
-	Source                JobUpdateTransferSource `json:"source" x_attrs:"create_required"`
-	SinkDatabase          string                  `json:"sink_database" x_attrs:"create_required"`
-	RepeatIntervalSeconds int64                   `json:"repeat_interval_seconds" x_value_limits:"60,60,3600"`
+	UniId                 string                  `json:"uni_id"                  x_attrs:"primary_key"`
+	Action                string                  `json:"action"                  x_attrs:"create_required" x_enums:"enable,disable" x_value_limits:"enable"`
+	Source                JobUpdateTransferSource `json:"source"                  x_attrs:"create_required"`
+	SinkDatabase          string                  `json:"sink_database"           x_attrs:"create_required"`
+	RepeatIntervalSeconds int64                   `json:"repeat_interval_seconds"                                                    x_value_limits:"60,60,3600"`
 	Desc                  string                  `json:"desc,omitempty"`
 }
 
 type JobUpdateTransferAccessKey struct {
-	Id     string `json:"id" x_attrs:"create_required"`
+	Id     string `json:"id"     x_attrs:"create_required"`
 	Secret string `json:"secret" x_attrs:"create_required"`
 }
 
 type JobUpdateTransferSource struct {
-	Addr      string                     `json:"addr" x_attrs:"create_required"`
-	Database  string                     `json:"database" x_attrs:"create_required"`
-	AccessKey JobUpdateTransferAccessKey `json:"access_key" x_attrs:"create_required"`
+	Addr      string                     `json:"addr"           x_attrs:"create_required"`
+	Database  string                     `json:"database"       x_attrs:"create_required"`
+	AccessKey JobUpdateTransferAccessKey `json:"access_key"     x_attrs:"create_required"`
 	Desc      string                     `json:"desc,omitempty"`
 }
 
@@ -625,7 +625,7 @@ func (it *AdminService) DatabaseUpdate(
 
 type DatabaseKeyStatAddRequest struct {
 	Database string `json:"database" x_attrs:"create_required"`
-	Key      string `json:"key" x_attrs:"create_required"`
+	Key      string `json:"key"      x_attrs:"create_required"`
 }
 
 func (it *AdminService) DatabaseKeyStatAdd(
@@ -679,7 +679,7 @@ func (it *AdminService) DatabaseKeyStatAdd(
 
 type DatabaseKeyStatDelRequest struct {
 	Database string `json:"database" x_attrs:"create_required"`
-	Key      string `json:"key" x_attrs:"create_required"`
+	Key      string `json:"key"      x_attrs:"create_required"`
 }
 
 func (it *AdminService) DatabaseKeyStatDel(

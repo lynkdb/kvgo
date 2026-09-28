@@ -31,7 +31,10 @@ type pQueItem struct {
 	incrId     uint64
 }
 
-func (it *dbServer) apiWrite(req *kvapi.WriteRequest, selectShard *dbMapSelectShard) *kvapi.ResultSet {
+func (it *dbServer) apiWrite(
+	req *kvapi.WriteRequest,
+	selectShard *dbMapSelectShard,
+) *kvapi.ResultSet {
 
 	if selectShard == nil {
 		return newResultSetWithServerError("server not ready : shard init")
@@ -91,7 +94,9 @@ func (it *dbServer) apiWrite(req *kvapi.WriteRequest, selectShard *dbMapSelectSh
 		}
 
 		if req.PrevIncrId > 0 && req.PrevIncrId != meta.IncrId {
-			return newResultSetWithClientError(fmt.Sprintf("invalid prev_incr_id (prev %d, req %d)", meta.IncrId, req.PrevIncrId))
+			return newResultSetWithClientError(
+				fmt.Sprintf("invalid prev_incr_id (prev %d, req %d)", meta.IncrId, req.PrevIncrId),
+			)
 		}
 
 		if req.CreateOnly ||
@@ -265,7 +270,10 @@ func (it *dbServer) apiWrite(req *kvapi.WriteRequest, selectShard *dbMapSelectSh
 	return rs
 }
 
-func (it *dbServer) apiDelete(req *kvapi.DeleteRequest, selectShard *dbMapSelectShard) *kvapi.ResultSet {
+func (it *dbServer) apiDelete(
+	req *kvapi.DeleteRequest,
+	selectShard *dbMapSelectShard,
+) *kvapi.ResultSet {
 
 	if selectShard == nil {
 		return newResultSetWithServerError("server not ready : shard init")
@@ -443,7 +451,10 @@ func (it *dbServer) apiDelete(req *kvapi.DeleteRequest, selectShard *dbMapSelect
 	return rs
 }
 
-func (it *dbServer) apiReadShard(req *kvapi.ReadRequest, selectShard *dbMapSelectShard) *kvapi.ResultSet {
+func (it *dbServer) apiReadShard(
+	req *kvapi.ReadRequest,
+	selectShard *dbMapSelectShard,
+) *kvapi.ResultSet {
 	if selectShard == nil {
 		return newResultSetWithServerError("server not ready : shard init")
 	}
@@ -479,7 +490,10 @@ func (it *dbServer) apiReadShard(req *kvapi.ReadRequest, selectShard *dbMapSelec
 	return rs
 }
 
-func (it *dbServer) apiRead(req *kvapi.ReadRequest, selectShards []*dbMapSelectShard) *kvapi.ResultSet {
+func (it *dbServer) apiRead(
+	req *kvapi.ReadRequest,
+	selectShards []*dbMapSelectShard,
+) *kvapi.ResultSet {
 
 	if len(selectShards) == 0 {
 		return newResultSetWithServerError("server not ready : shard init")
@@ -538,7 +552,10 @@ func (it *dbServer) apiRead(req *kvapi.ReadRequest, selectShards []*dbMapSelectS
 	return rs
 }
 
-func (it *dbServer) apiRange(req *kvapi.RangeRequest, selectShards []*dbMapSelectShard) *kvapi.ResultSet {
+func (it *dbServer) apiRange(
+	req *kvapi.RangeRequest,
+	selectShards []*dbMapSelectShard,
+) *kvapi.ResultSet {
 
 	if len(selectShards) == 0 {
 		return newResultSetWithServerError("server not ready : shard init")

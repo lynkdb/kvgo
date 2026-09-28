@@ -53,7 +53,10 @@ func (it *testDatabaseReplicaApiSession) release() {
 	exec.Command("rm", "-rf", it.dir).Output()
 }
 
-func test_DatabaseReplica_API_Open(drvname string, samples int) (*testDatabaseReplicaApiSession, error) {
+func test_DatabaseReplica_API_Open(
+	drvname string,
+	samples int,
+) (*testDatabaseReplicaApiSession, error) {
 
 	testDir := "/tmp/kvgo-test"
 	if runtime.GOOS == "darwin" {

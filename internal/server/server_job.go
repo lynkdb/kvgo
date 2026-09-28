@@ -131,7 +131,12 @@ func (it *dbServer) jobDatabaseListSetup() error {
 
 				wr.PrevVersion = item.Meta.Version
 				if _, err := it.api.Write(nil, wr); err == nil {
-					hlog.Printf("info", "kvgo database %s, reset engine to %s", tbl.Name, tbl.Engine)
+					hlog.Printf(
+						"info",
+						"kvgo database %s, reset engine to %s",
+						tbl.Name,
+						tbl.Engine,
+					)
 				}
 			}
 
@@ -315,7 +320,13 @@ func (it *dbServer) _jobDatabaseMapSetup(tm *dbMap) error {
 		}
 
 		if len(ins) < len(shard.Replicas) {
-			it.auditLogger.Put("dbmap", "shard %d, replica-cap %d to %d", shard.Id, len(shard.Replicas), len(ins))
+			it.auditLogger.Put(
+				"dbmap",
+				"shard %d, replica-cap %d to %d",
+				shard.Id,
+				len(shard.Replicas),
+				len(ins),
+			)
 			shard.Updated = timesec()
 			shard.Replicas, chg = ins, true
 		}
@@ -368,7 +379,12 @@ func (it *dbServer) _jobDatabaseMapSetup(tm *dbMap) error {
 			}
 
 			opts := it.cfg.cloneStorageOptions()
-			opts.DataDirectory = fmt.Sprintf("%s/data/%s_%s", cfg.Mountpoint, tm.data.Id, tm.data.Engine)
+			opts.DataDirectory = fmt.Sprintf(
+				"%s/data/%s_%s",
+				cfg.Mountpoint,
+				tm.data.Id,
+				tm.data.Engine,
+			)
 
 			store, err = storage.Open(tm.data.Engine, opts)
 			if err != nil {
@@ -598,10 +614,24 @@ func (it *dbServer) jobDatabaseLogPull(force bool) {
 							continue
 						}
 
-						err := dstInst._jobLogPull(tm, shard, lowerKey, upperKey, srcInst, dstInst.localStatus.pull(src.Id))
+						err := dstInst._jobLogPull(
+							tm,
+							shard,
+							lowerKey,
+							upperKey,
+							srcInst,
+							dstInst.localStatus.pull(src.Id),
+						)
 						if err != nil {
-							hlog.Printf("info", "database %s, shard %d, rep dst/src %d/%d, sync-pull err %s",
-								tm.data.Name, shard.Id, dst.Id, src.Id, err.Error())
+							hlog.Printf(
+								"info",
+								"database %s, shard %d, rep dst/src %d/%d, sync-pull err %s",
+								tm.data.Name,
+								shard.Id,
+								dst.Id,
+								src.Id,
+								err.Error(),
+							)
 						}
 					}
 				}

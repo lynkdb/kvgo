@@ -82,7 +82,9 @@ func (it *dbReplica) write(req *kvapi.WriteRequest, cVer uint64) *kvapi.ResultSe
 		}
 
 		if req.PrevIncrId > 0 && req.PrevIncrId != meta.IncrId {
-			return newResultSetWithClientError(fmt.Sprintf("invalid prev_incr_id (req %d, prev %d)", req.PrevIncrId, meta.IncrId))
+			return newResultSetWithClientError(
+				fmt.Sprintf("invalid prev_incr_id (req %d, prev %d)", req.PrevIncrId, meta.IncrId),
+			)
 		}
 
 		if (cVer > 0 && meta.Version == cVer) ||
@@ -135,7 +137,12 @@ func (it *dbReplica) write(req *kvapi.WriteRequest, cVer uint64) *kvapi.ResultSe
 	if req.IncrNamespace != "" {
 
 		if req.Meta.IncrId == 0 {
-			req.Meta.IncrNs, req.Meta.IncrId, err = it.incrMgr.sync(req.IncrNamespace, 1, 0, req.Key)
+			req.Meta.IncrNs, req.Meta.IncrId, err = it.incrMgr.sync(
+				req.IncrNamespace,
+				1,
+				0,
+				req.Key,
+			)
 			if err != nil {
 				return newResultSetWithServerError(err.Error())
 			}

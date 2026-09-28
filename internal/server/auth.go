@@ -45,6 +45,9 @@ func newAppCredential(key *inauth.AccessKey) credentials.PerRPCCredentials {
 	return inauth.NewGrpcAppCredential(key)
 }
 
-func appAuthParse(ctx context.Context, keyMgr *inauth.AccessKeyManager) (inauth.AppValidator, error) {
+func appAuthParse(
+	ctx context.Context,
+	keyMgr *inauth.AccessKeyManager,
+) (inauth.AppValidator, error) {
 	return inauth.NewGrpcAppValidator(ctx, keyMgr)
 }

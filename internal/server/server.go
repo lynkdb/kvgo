@@ -26,10 +26,10 @@ import (
 	"time"
 
 	"github.com/hooto/hlog4g/hlog"
-	"github.com/sysinner/innerstack/v2/pkg/inmetrics"
 	"github.com/hooto/htoml4g/htoml"
 	ps_cpu "github.com/shirou/gopsutil/v4/cpu"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
+	"github.com/sysinner/innerstack/v2/pkg/inmetrics"
 
 	"github.com/lynkdb/lynkapi/go/lynkapi"
 
@@ -273,7 +273,14 @@ func dbServerSetup(cfgFile string, cfg Config) (*dbServer, error) {
 func (it *dbServer) dbSystemSetup() error {
 
 	var (
-		dir  = filepath.Clean(fmt.Sprintf("%s/%08d_%s", it.cfg.Storage.DataDirectory, sysDatabaseStoreId, storage.DriverV2))
+		dir = filepath.Clean(
+			fmt.Sprintf(
+				"%s/%08d_%s",
+				it.cfg.Storage.DataDirectory,
+				sysDatabaseStoreId,
+				storage.DriverV2,
+			),
+		)
 		opts = &storage.Options{
 			DataDirectory:   dir,
 			WriteBufferSize: 2,
@@ -602,7 +609,13 @@ func (it *dbServer) dbStoresSetup() error {
 				return rs.Error()
 			}
 
-			it.auditLogger.Put("storage", "init uni-id %s, id %d, dir %s", store.UniId, store.Id, vol.Mountpoint)
+			it.auditLogger.Put(
+				"storage",
+				"init uni-id %s, id %d, dir %s",
+				store.UniId,
+				store.Id,
+				vol.Mountpoint,
+			)
 			vol.StoreId = incrId
 
 			hlog.Printf("warn", "store init %s", string(js))

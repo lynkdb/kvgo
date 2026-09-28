@@ -641,11 +641,30 @@ func (it *dbReplica) trySplit(shard, next *kvapi.DatabaseMap_Shard, avgSize int6
 		return nil, fmt.Errorf("try split try %d fail %v", tryNum, capRatio)
 	}
 
-	testPrintf("try shard %d, split hit, key %v, size %d, size-ratio %f, cap-ratio %f, try-n %d, time %v",
-		it.shardId, string(leftKey[1:]), int64(repSize)/(1<<20), midSize/repSize, capRatio, tryNum, time.Since(tn))
+	testPrintf(
+		"try shard %d, split hit, key %v, size %d, size-ratio %f, cap-ratio %f, try-n %d, time %v",
+		it.shardId,
+		string(leftKey[1:]),
+		int64(repSize)/(1<<20),
+		midSize/repSize,
+		capRatio,
+		tryNum,
+		time.Since(tn),
+	)
 
-	hlog.Printf("info", "try shard split hit, key %v, size %f (%d/%d), cap-ratio %f, try-n %d, time %v",
-		string(leftKey[1:]), midSize/repSize, int(midSize)/(1<<20), int(repSize)/(1<<20), capRatio, tryNum, time.Since(tn))
+	hlog.Printf(
+		"info",
+		"try shard split hit, key %v, size %f (%d/%d), cap-ratio %f, try-n %d, time %v",
+		string(
+			leftKey[1:],
+		),
+		midSize/repSize,
+		int(midSize)/(1<<20),
+		int(repSize)/(1<<20),
+		capRatio,
+		tryNum,
+		time.Since(tn),
+	)
 
 	if next != nil {
 		hlog.Printf("info", "left %s, mid %s, right %s, shard %d %d",

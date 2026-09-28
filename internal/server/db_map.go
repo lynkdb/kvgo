@@ -108,7 +108,10 @@ func (it *dbMap) tryRemoveReplica(repId uint64) {
 	// it.rmReplicas[repId] = 1
 }
 
-func (it *dbMap) tryInitReplica(shard *kvapi.DatabaseMap_Shard, rep *kvapi.DatabaseMap_Replica) *dbReplica {
+func (it *dbMap) tryInitReplica(
+	shard *kvapi.DatabaseMap_Shard,
+	rep *kvapi.DatabaseMap_Replica,
+) *dbReplica {
 	it.repMut.Lock()
 	defer it.repMut.Unlock()
 
@@ -123,7 +126,15 @@ func (it *dbMap) tryInitReplica(shard *kvapi.DatabaseMap_Shard, rep *kvapi.Datab
 
 	trep, ok := it.replicas[rep.Id]
 	if !ok {
-		trep, err = NewDatabase(store, it.data.Id, it.data.Name, shard.Id, rep.Id, it.cfg, it.incrMgr)
+		trep, err = NewDatabase(
+			store,
+			it.data.Id,
+			it.data.Name,
+			shard.Id,
+			rep.Id,
+			it.cfg,
+			it.incrMgr,
+		)
 		if err != nil {
 			return nil
 		}
@@ -145,8 +156,13 @@ func (it *dbMap) iterStatusDisplay(fn func(
 		as := []string{}
 		for _, rep := range shard.Replicas {
 			if repInst := it.replica(rep.Id); repInst != nil {
-				as = append(as, fmt.Sprintf("#%d %s %s %dM %ds", rep.Id,
-					ReplicaActionDisplay(rep.Action), ReplicaActionDisplay(repInst.localStatus.action.attr),
+				as = append(as, fmt.Sprintf(
+					"#%d %s %s %dM %ds",
+					rep.Id,
+					ReplicaActionDisplay(
+						rep.Action,
+					),
+					ReplicaActionDisplay(repInst.localStatus.action.attr),
 					repInst.localStatus.storageUsed.value,
 					timesec()-repInst.localStatus.storageUsed.updated,
 				))
@@ -343,7 +359,15 @@ func (it *dbMap) _hitShardConv(hit *kvapi.DatabaseMap_Shard) *dbMapSelectShard {
 		}
 		trep, ok := it.replicas[rep.Id]
 		if !ok {
-			trep, err = NewDatabase(store, it.data.Id, it.data.Name, hit.Id, rep.Id, it.cfg, it.incrMgr)
+			trep, err = NewDatabase(
+				store,
+				it.data.Id,
+				it.data.Name,
+				hit.Id,
+				rep.Id,
+				it.cfg,
+				it.incrMgr,
+			)
 			if err != nil {
 				hlog.Printf("info", "new database err %s", err.Error())
 				continue
@@ -459,7 +483,8 @@ func (it *dbMap) lookupByKeys(keys [][]byte) []*dbMapSelectShard {
 			for _, key := range keys {
 
 				if bytes.Compare(key, shard.LowerKey) >= 0 {
-					if next == nil || len(next.LowerKey) == 0 || bytes.Compare(key, next.LowerKey) < 0 {
+					if next == nil || len(next.LowerKey) == 0 ||
+						bytes.Compare(key, next.LowerKey) < 0 {
 
 						if selectShard == nil {
 							selectShard = it._hitShardConv(shard)
@@ -627,7 +652,10 @@ func (it *dbMap) lookupAllStoreLogOffsets() (map[uint64]uint64, error) {
 	return rs, nil
 }
 
-func dbMapShardIter(mapData *kvapi.DatabaseMap, fn func(prev, curr, next *kvapi.DatabaseMap_Shard)) {
+func dbMapShardIter(
+	mapData *kvapi.DatabaseMap,
+	fn func(prev, curr, next *kvapi.DatabaseMap_Shard),
+) {
 
 	var shards []*kvapi.DatabaseMap_Shard
 
@@ -726,7 +754,9 @@ func (it *dbMap) statusReplica(repId uint64) *kvapi.DatabaseMapStatus_Replica {
 	return rep
 }
 
-func (it *dbMap) shardReplicaStatusList(shard *kvapi.DatabaseMap_Shard) map[uint64]*kvapi.DatabaseMapStatus_Replica {
+func (it *dbMap) shardReplicaStatusList(
+	shard *kvapi.DatabaseMap_Shard,
+) map[uint64]*kvapi.DatabaseMapStatus_Replica {
 	it.stmut.Lock()
 	defer it.stmut.Unlock()
 	if it.status.Replicas == nil {

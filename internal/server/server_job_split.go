@@ -228,7 +228,11 @@ func (it *dbServer) jobShardSplitSetup() error {
 			return lowerShard.replicas[i].size > lowerShard.replicas[j].size
 		})
 
-		mk, err := lowerShard.replicas[0].rep.trySplit(lowerShard.shard, lowerShard.next, lowerShard.sizeAvg)
+		mk, err := lowerShard.replicas[0].rep.trySplit(
+			lowerShard.shard,
+			lowerShard.next,
+			lowerShard.sizeAvg,
+		)
 		if err != nil {
 			testPrintf("spit err %v", err)
 			return nil
@@ -275,7 +279,13 @@ func (it *dbServer) jobShardSplitSetup() error {
 			mapData.IncrId = tm.mapData.IncrId
 		}
 
-		it.auditLogger.Put("split", "database %s, shard %d, upper-shard %d, new", tm.data.Name, lowerShard.shard.Id, upperShard.Id)
+		it.auditLogger.Put(
+			"split",
+			"database %s, shard %d, upper-shard %d, new",
+			tm.data.Name,
+			lowerShard.shard.Id,
+			upperShard.Id,
+		)
 
 		return upperShard
 	}
@@ -331,7 +341,15 @@ func (it *dbServer) jobShardSplitSetup() error {
 				continue
 			}
 
-			repInst, err := NewDatabase(store, tm.data.Id, tm.data.Name, upperShard.Id, rep.Id, tm.cfg, tm.incrMgr)
+			repInst, err := NewDatabase(
+				store,
+				tm.data.Id,
+				tm.data.Name,
+				upperShard.Id,
+				rep.Id,
+				tm.cfg,
+				tm.incrMgr,
+			)
 			if err != nil {
 				continue
 			}

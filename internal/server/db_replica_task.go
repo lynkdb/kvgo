@@ -175,15 +175,25 @@ func (it *dbReplica) taskStatusRefresh(
 					LowerKey: keyEncode(nsKeyMeta, ks.Key),
 					UpperKey: keyEncode(nsKeyMeta, append(ks.Key, 0xff)),
 				}); err == nil {
-					it.localStatus.storageUsed.keyStats = append(it.localStatus.storageUsed.keyStats, &kvapi.DatabaseMapStatus_KeyStat{
-						Key:    ks.Key,
-						Num:    rs.Keys,
-						SizeMb: smb[0] / (1 << 20),
-					})
+					it.localStatus.storageUsed.keyStats = append(
+						it.localStatus.storageUsed.keyStats,
+						&kvapi.DatabaseMapStatus_KeyStat{
+							Key:    ks.Key,
+							Num:    rs.Keys,
+							SizeMb: smb[0] / (1 << 20),
+						},
+					)
 				}
 			}
-			hlog.Printf("info", "db %s, replica key-stats refresh rep %d:%d, chg-rate %.2f, time in %v",
-				tm.data.Name, shard.Id, it.replicaId, ir, time.Since(t0))
+			hlog.Printf(
+				"info",
+				"db %s, replica key-stats refresh rep %d:%d, chg-rate %.2f, time in %v",
+				tm.data.Name,
+				shard.Id,
+				it.replicaId,
+				ir,
+				time.Since(t0),
+			)
 		}
 
 		it.localStatus.kvWriteKeys.Store(0)

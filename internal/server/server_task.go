@@ -269,12 +269,22 @@ func (it *dbServer) taskSystemStatusRefresh() error {
 
 					if prev, ok := diskStatusCaches[it.cfg.Storage.DataDirectory]; ok {
 						if dio.ReadCount > prev.ReadCount {
-							metricLatency.Add(metricSystem+"IO", "DiskRead",
-								(float64(dio.ReadTime-prev.ReadTime)/1e3)/float64(dio.ReadCount-prev.ReadCount))
+							metricLatency.Add(
+								metricSystem+"IO",
+								"DiskRead",
+								(float64(dio.ReadTime-prev.ReadTime)/1e3)/float64(
+									dio.ReadCount-prev.ReadCount,
+								),
+							)
 						}
 						if dio.WriteCount > prev.WriteCount {
-							metricLatency.Add(metricSystem+"IO", "DiskWrite",
-								(float64(dio.WriteTime-prev.WriteTime)/1e3)/float64(dio.WriteCount-prev.WriteCount))
+							metricLatency.Add(
+								metricSystem+"IO",
+								"DiskWrite",
+								(float64(dio.WriteTime-prev.WriteTime)/1e3)/float64(
+									dio.WriteCount-prev.WriteCount,
+								),
+							)
 						}
 					}
 					diskStatusCaches[it.cfg.Storage.DataDirectory] = dio
@@ -314,7 +324,8 @@ func (it *dbServer) taskSystemStatusRefresh() error {
 			}
 			metricGauge.Set(metricSystem+"Disk", "HostUsed", float64(st.Used))
 			metricGauge.Set(metricSystem+"Disk", "HostTotal", float64(st.Total))
-			if b, err := exec.Command("du", "-s", it.cfg.Storage.DataDirectory).Output(); err == nil {
+			if b, err := exec.Command("du", "-s", it.cfg.Storage.DataDirectory).
+				Output(); err == nil {
 				if ar := strings.Split(strings.TrimSpace(string(b)), "\t"); len(ar) == 2 {
 					if i, err := strconv.Atoi(ar[0]); err == nil && i > 0 {
 						metricGauge.Set(metricSystem+"Disk", "ProcUsed", float64(i*1024))

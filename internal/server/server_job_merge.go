@@ -91,7 +91,12 @@ func (it *dbServer) jobShardMergeSetup(force bool) error {
 
 			if kvapi.AttrAllow(rep.Action, kReplicaSetup_MoveIn) {
 				rep.Action, chg = kReplicaSetup_In, true
-				it.auditLogger.Put("merge", "shard-out %d, rep %d, move-in done", mergeOut.Id, rep.Id)
+				it.auditLogger.Put(
+					"merge",
+					"shard-out %d, rep %d, move-in done",
+					mergeOut.Id,
+					rep.Id,
+				)
 			}
 
 			if kvapi.AttrAllow(rep.Action, kReplicaSetup_In) &&
@@ -185,7 +190,10 @@ func (it *dbServer) jobShardMergeSetup(force bool) error {
 
 			mergeOut.Action, mergeOut.Version, mergeOut.Updated = (kShardSetup_Out | kShardSetup_MergeOut), nextMapVersion, tn
 
-			mergeIn.Action, mergeIn.Version, mergeIn.Updated = kvapi.AttrRemove(mergeIn.Action, kShardSetup_MergeIn), nextMapVersion, tn
+			mergeIn.Action, mergeIn.Version, mergeIn.Updated = kvapi.AttrRemove(
+				mergeIn.Action,
+				kShardSetup_MergeIn,
+			), nextMapVersion, tn
 
 			mapData.Version = nextMapVersion
 
