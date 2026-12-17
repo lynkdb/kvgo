@@ -257,7 +257,7 @@ func (it *Options) Reset() *Options {
 		it.MaxOpenFiles = 10000
 	}
 
-	if it.Compression != "none" {
+	if it.Compression != "none" && it.Compression != "zstd" {
 		it.Compression = "snappy"
 	}
 

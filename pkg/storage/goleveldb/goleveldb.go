@@ -17,9 +17,9 @@
 package goleveldb
 
 import (
+	"errors"
 	"log"
 	"os"
-	"path/filepath"
 	"sync"
 
 	"github.com/syndtr/goleveldb/leveldb"

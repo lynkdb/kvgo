@@ -17,14 +17,16 @@
 package pebble
 
 import (
+	"context"
 	"errors"
 	"log"
 	"os"
 	"runtime"
 	"sync"
 
-	"github.com/cockroachdb/pebble"
-	"github.com/cockroachdb/pebble/bloom"
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/bloom"
+	"github.com/cockroachdb/pebble/v2/sstable"
 
 	"github.com/lynkdb/kvgo/v2/pkg/storage"
 )
@@ -65,31 +67,35 @@ func (it *driver) Open(opts *storage.Options) (storage.Conn, error) {
 		return nil, err
 	}
 
+	if err := migrateFromV1IfNeeded(opts.DataDirectory, opts); err != nil {
+		return nil, err
+	}
+
 	ldbOpts := &pebble.Options{
 		L0CompactionThreshold: 2,
 		L0StopWritesThreshold: 1000,
 		LBaseMaxBytes:         64 << 20,
-		Levels:                make([]pebble.LevelOptions, 7),
-		MaxConcurrentCompactions: func() int {
+		CompactionConcurrencyRange: func() (int, int) {
 			n := runtime.NumCPU() / 8
 			if n < 1 {
 				n = 1
 			} else if n > 8 {
 				n = 8
 			}
-			return n
+			return 1, n
 		},
 		MemTableSize:                uint64(opts.WriteBufferSize) << 20,
 		MemTableStopWritesThreshold: 4,
-		Cache:                       pebble.NewCache(int64(opts.BlockCacheSize << 20)),
+		CacheSize:                   int64(opts.BlockCacheSize) << 20,
 		MaxOpenFiles:                opts.MaxOpenFiles,
 	}
 
-	comp := pebble.NoCompression
-	if opts.Compression == "zstd" {
-		comp = pebble.ZstdCompression
-	} else if opts.Compression != "none" {
-		comp = pebble.SnappyCompression
+	comp := sstable.SnappyCompression
+	switch opts.Compression {
+	case "none":
+		comp = sstable.NoCompression
+	case "zstd":
+		comp = sstable.ZstdCompression
 	}
 
 	for i := 0; i < len(ldbOpts.Levels); i++ {
@@ -98,16 +104,17 @@ func (it *driver) Open(opts *storage.Options) (storage.Conn, error) {
 		l.IndexBlockSize = 256 << 10
 		l.FilterPolicy = bloom.FilterPolicy(10)
 		l.FilterType = pebble.TableFilter
-		if i > 0 {
-			l.TargetFileSize = ldbOpts.Levels[i-1].TargetFileSize * 2
-		} else {
-			l.TargetFileSize = 2 << 20
+		l.Compression = func() *sstable.CompressionProfile {
+			return comp
 		}
-		l.EnsureDefaults()
-		l.Compression = comp
+		if i > 0 {
+			ldbOpts.TargetFileSizes[i] = ldbOpts.TargetFileSizes[i-1] * 2
+		} else {
+			ldbOpts.TargetFileSizes[i] = 2 << 20
+		}
 	}
 
-	ldbOpts.Levels[6].FilterPolicy = nil
+	ldbOpts.Levels[6].FilterPolicy = pebble.NoFilterPolicy
 
 	// if err := ldbOpts.Validate(); err != nil {
 	// 	return nil, err
@@ -198,7 +205,7 @@ func (it *engine) DeleteRange(
 func (it *engine) ExpCompact(
 	lowerKey, upperKey []byte,
 ) error {
-	return it.db.Compact(lowerKey, upperKey, false)
+	return it.db.Compact(context.Background(), lowerKey, upperKey, false)
 }
 
 func (it *engine) NewBatch() storage.WriteBatch {
@@ -227,7 +234,12 @@ func (it *engine) KeyStats(
 	arg *storage.IterOptions,
 ) (*storage.KeyStats, error) {
 	// return &storage.KeyStats{Keys: 10}, nil
-	rs, err := it.db.ScanStatistics(nil, arg.LowerKey, arg.UpperKey, pebble.ScanStatisticsOptions{})
+	rs, err := it.db.ScanStatistics(
+		context.Background(),
+		arg.LowerKey,
+		arg.UpperKey,
+		pebble.ScanStatisticsOptions{},
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +307,7 @@ func (it *result) ErrorMessage() string {
 }
 
 func (it *result) NotFound() bool {
-	return (it.err != nil && it.err.Error() == pebble.ErrNotFound.Error())
+	return it.err != nil && errors.Is(it.err, pebble.ErrNotFound)
 }
 
 func (it *result) Bytes() []byte {

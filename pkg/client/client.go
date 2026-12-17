@@ -46,10 +46,10 @@ var (
 )
 
 type Config struct {
-	Addr      string               `toml:"addr" json:"addr"`
+	Addr      string               `toml:"addr"               json:"addr"`
 	Database  string               `toml:"database,omitempty" json:"database,omitempty"`
-	AccessKey *inauth.AccessKey    `toml:"access_key" json:"access_key"`
-	Options   *kvapi.ClientOptions `toml:"options,omitempty" json:"options,omitempty"`
+	AccessKey *inauth.AccessKey    `toml:"access_key"         json:"access_key"`
+	Options   *kvapi.ClientOptions `toml:"options,omitempty"  json:"options,omitempty"`
 }
 
 type clientConn struct {

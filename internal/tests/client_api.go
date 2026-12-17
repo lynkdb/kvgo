@@ -178,7 +178,9 @@ func ClientAPI(c kvapi.Client, t *testing.T) {
 
 	// Write Expired
 	{
-		if rs := c.Write(kvapi.NewWriteRequest([]byte("0001"), []byte("ttl")).SetTTL(500)); !rs.OK() {
+		if rs := c.Write(
+			kvapi.NewWriteRequest([]byte("0001"), []byte("ttl")).SetTTL(500),
+		); !rs.OK() {
 			t.Fatal("Write Expirted ER!")
 		}
 		if rs := c.Read(kvapi.NewReadRequest([]byte("0001"))); !rs.OK() {
