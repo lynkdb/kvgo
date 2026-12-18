@@ -74,14 +74,10 @@ func (it *transferManager) iter(fn func(jobEntry *transferJobEntry)) {
 
 func (it *dbServer) jobDatabaseTransferSetup() error {
 
-	if it.close {
+	if !it.jobEnter() {
 		return nil
 	}
-
-	it.closegw.Add(1)
-	defer func() {
-		it.closegw.Done()
-	}()
+	defer it.jobLeave()
 
 	var (
 		tn = timesec()
@@ -188,7 +184,7 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 			dataReq.Keys = append(dataReq.Keys, logMeta.Key)
 		}
 
-		for !it.close && len(dataReq.Keys) > 0 {
+		for !it.isClosed() && len(dataReq.Keys) > 0 {
 
 			rs2 := client.innerRead(dataReq)
 			if rs2.NotFound() {
@@ -301,7 +297,7 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 		prevDataFlush := jobEntry.inOffset.Stats.FullDataFlush +
 			jobEntry.inOffset.Stats.DeltaDataFlush
 
-		for !it.close && !jobEntry.inOffset.FullScan {
+		for !it.isClosed() && !jobEntry.inOffset.FullScan {
 
 			req := &kvapi.LogRangeRequest{
 				Database:    job.Source.Database,
@@ -371,7 +367,7 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 			jobEntry.inOffset.Stats.FullPull += 1
 		}
 
-		for rn := int64(1); !it.close && jobEntry.inOffset.FullScan; rn++ {
+		for rn := int64(1); !it.isClosed() && jobEntry.inOffset.FullScan; rn++ {
 
 			var (
 				req = &kvapi.RangeRequest{
@@ -407,7 +403,7 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 				return err
 			}
 
-			if !it.close {
+			if !it.isClosed() {
 				if len(rs.Items) > 0 {
 					jobEntry.inOffset.KeyOffset = rs.Items[len(rs.Items)-1].Key
 				} else {

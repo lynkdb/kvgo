@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hooto/hlog4g/hlog"
@@ -57,13 +58,13 @@ var (
 	Prefix = "./"
 
 	serverMut sync.Mutex
-
-	err error
 )
 
 type dbServer struct {
-	mu  sync.Mutex
-	mum sync.Map
+	mu     sync.Mutex
+	jobMu  sync.Mutex
+	taskMu sync.Mutex
+	mum    sync.Map
 
 	pid uint64
 
@@ -71,6 +72,7 @@ type dbServer struct {
 	cfgFile string
 
 	grpcServer *grpc.Server
+	httpServer *http.Server
 
 	api         *serviceApiImpl
 	apiInternal *serviceApiInternalImpl
@@ -96,8 +98,10 @@ type dbServer struct {
 	status         dbServerStatus
 	localSysStatus *kvapi.SysNodeStatus
 
-	close   bool
-	closegw sync.WaitGroup
+	closeFlag atomic.Bool
+	closeCh   chan struct{}
+	closeMu   sync.Mutex
+	closegw   sync.WaitGroup
 }
 
 type dbServerStatus struct {
@@ -118,8 +122,10 @@ func Setup(ver, rel string) (*dbServer, error) {
 	version = ver
 	release = rel
 
-	if Prefix, err = filepath.Abs(filepath.Dir(os.Args[0]) + "/.."); err != nil {
+	if p, err := filepath.Abs(filepath.Dir(os.Args[0]) + "/.."); err != nil {
 		Prefix = "/opt/lynkdb/" + AppName
+	} else {
+		Prefix = p
 	}
 
 	var (
@@ -171,6 +177,7 @@ func dbServerSetup(cfgFile string, cfg Config) (*dbServer, error) {
 		localSysStatus: &kvapi.SysNodeStatus{
 			Caps: map[string]*kvapi.SysCapacity{},
 		},
+		closeCh: make(chan struct{}),
 	}
 
 	if cs, err := ps_cpu.Info(); err == nil && len(cs) > 0 {
@@ -304,7 +311,15 @@ func (it *dbServer) dbSystemSetup() error {
 		return err
 	}
 
-	tdb, err := NewDatabase(store, sysDatabaseId, sysDatabaseName, 1, 2, &it.cfg)
+	tdb, err := NewDatabase(
+		store,
+		sysDatabaseId,
+		sysDatabaseName,
+		1,
+		2,
+		&it.cfg,
+		replicaSharedStore(true),
+	)
 	if err != nil {
 		return err
 	}
@@ -527,7 +542,7 @@ func (it *dbServer) dbStoresSetup() error {
 		incrId uint64 = 10
 	)
 
-	for !it.close {
+	for !it.isClosed() {
 		req := kvapi.NewRangeRequest(offset, cutset).SetLimit(kDatabaseInstanceMax)
 
 		rs := it.dbSystem.Range(req)
@@ -560,6 +575,8 @@ func (it *dbServer) dbStoresSetup() error {
 			it.auditLogger.Put("storage-load-store", &obj)
 
 			hlog.Printf("info", "load store %s", string(jsonEncode(&obj)))
+
+			offset = item.Key
 		}
 
 		if !rs.NextResultSet {
@@ -619,25 +636,55 @@ func (it *dbServer) dbStoresSetup() error {
 	return nil
 }
 
+func (it *dbServer) isClosed() bool {
+	return it.closeFlag.Load()
+}
+
+func (it *dbServer) jobEnter() bool {
+	it.closeMu.Lock()
+	defer it.closeMu.Unlock()
+	if it.closeFlag.Load() {
+		return false
+	}
+	it.closegw.Add(1)
+	return true
+}
+
+func (it *dbServer) jobLeave() {
+	it.closegw.Done()
+}
+
 func (it *dbServer) Close() error {
 
-	it.mu.Lock()
-	defer it.mu.Unlock()
-
-	if !it.close {
-		it.close = true
-		time.Sleep(1e9)
-
-		it.closegw.Wait()
-
-		// it.grpcListener.Close()
-
-		it.dbMapMgr.iter(func(tbl *dbMap) {
-			tbl.Close()
-		})
-
-		it.storeMgr.closeAll()
+	it.closeMu.Lock()
+	if it.closeFlag.Load() {
+		it.closeMu.Unlock()
+		return nil
 	}
+	it.closeFlag.Store(true)
+	if it.closeCh != nil {
+		close(it.closeCh)
+	}
+	it.closeMu.Unlock()
+
+	if it.httpServer != nil {
+		it.httpServer.Close()
+	}
+
+	if it.grpcServer != nil {
+		it.grpcServer.GracefulStop()
+	}
+
+	it.closegw.Wait()
+
+	it.dbMapMgr.iter(func(tbl *dbMap) {
+		tbl.Close()
+	})
+	if it.dbSystem != nil {
+		it.dbSystem.Close()
+	}
+
+	it.storeMgr.closeAll()
 
 	return nil
 }

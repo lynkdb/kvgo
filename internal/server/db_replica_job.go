@@ -46,7 +46,7 @@ func (it *dbReplica) _jobCleanTTL() error {
 
 	batch := it.store.NewBatch()
 
-	for ok := iter.SeekToFirst(); ok && !it.close; ok = iter.Next() {
+	for ok := iter.SeekToFirst(); ok && !it.isClosed(); ok = iter.Next() {
 
 		if bytes.Compare(iter.Key(), offset) < 0 {
 			hlog.Printf("info", "ttl skip %v", iter.Key())
@@ -142,7 +142,7 @@ func (it *dbReplica) _jobCleanLog() error {
 
 	batch := it.store.NewBatch()
 
-	for ok := iter.SeekToFirst(); ok && !it.close; ok = iter.Next() {
+	for ok := iter.SeekToFirst(); ok && !it.isClosed(); ok = iter.Next() {
 
 		if bytes.Compare(iter.Key(), offset) < 0 {
 			hlog.Printf("info", "log-ttl skip %v", iter.Key())
@@ -298,7 +298,7 @@ func (it *dbReplica) _jobLogPull(
 	}
 
 	// delta
-	for !it.close && !logPullState.FullScan {
+	for !it.isClosed() && !logPullState.FullScan {
 		//
 		rs1, err := src.logRange(&kvapi.LogRangeRequest{
 			LowerLog:  logPullState.SrcLogOffset,
@@ -357,7 +357,7 @@ func (it *dbReplica) _jobLogPull(
 			dataRequest.Keys = append(dataRequest.Keys, item.Key)
 		}
 
-		for len(dataRequest.Keys) > 0 && !it.close {
+		for len(dataRequest.Keys) > 0 && !it.isClosed() {
 			rs2 := src.Read(dataRequest)
 			if !rs2.OK() && !rs2.NotFound() {
 				return rs2.Error()
@@ -418,7 +418,7 @@ func (it *dbReplica) _jobLogPull(
 	)
 
 	// full scan
-	for !it.close {
+	for !it.isClosed() {
 		//
 		rs2, err := src.logKeyRangeMeta(&kvapi.LogKeyRangeRequest{
 			LowerKey: logPullState.SrcKeyOffset,
@@ -456,7 +456,7 @@ func (it *dbReplica) _jobLogPull(
 			logPullState.SrcKeyOffset = item.Key
 		}
 
-		for len(dataRequest.Keys) > 0 && !it.close {
+		for len(dataRequest.Keys) > 0 && !it.isClosed() {
 			rs3 := src.Read(dataRequest)
 			if !rs3.OK() && !rs3.NotFound() {
 				return rs3.Error()

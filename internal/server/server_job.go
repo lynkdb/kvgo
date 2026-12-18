@@ -45,9 +45,17 @@ func (it *dbServer) jobSetup() error {
 }
 
 func (it *dbServer) jobRun() {
+	if !it.jobEnter() {
+		return
+	}
+	defer it.jobLeave()
+
 	tr := time.NewTimer(1e9)
-	for !it.close {
+	defer tr.Stop()
+	for !it.isClosed() {
 		select {
+		case <-it.closeCh:
+			return
 		case <-tr.C:
 			if err := it.jobRefresh(); err != nil {
 				hlog.Printf("warn", "job refresh err %s", err.Error())
@@ -58,10 +66,10 @@ func (it *dbServer) jobRun() {
 }
 
 func (it *dbServer) jobRefresh() error {
-	it.mu.Lock()
-	defer it.mu.Unlock()
+	it.jobMu.Lock()
 
 	if err := it.jobDatabaseListSetup(); err != nil {
+		it.jobMu.Unlock()
 		hlog.Printf("info", "database list setup err %s", err.Error())
 		return err
 	}
@@ -81,10 +89,12 @@ func (it *dbServer) jobRefresh() error {
 	if err := it.jobShardMergeSetup(false); err != nil {
 	}
 
-	if err := it.jobDatabaseTransferSetup(); err != nil {
+	if err := it.jobDatabasePing(); err != nil {
 	}
 
-	if err := it.jobDatabasePing(); err != nil {
+	it.jobMu.Unlock()
+
+	if err := it.jobDatabaseTransferSetup(); err != nil {
 	}
 
 	return nil
@@ -92,21 +102,17 @@ func (it *dbServer) jobRefresh() error {
 
 func (it *dbServer) jobDatabaseListSetup() error {
 
-	if it.close {
+	if !it.jobEnter() {
 		return nil
 	}
-
-	it.closegw.Add(1)
-	defer func() {
-		it.closegw.Done()
-	}()
+	defer it.jobLeave()
 
 	var (
 		offset = nsSysDatabaseSpec("")
 		cutset = nsSysDatabaseSpec("zzzz")
 	)
 
-	for !it.close {
+	for !it.isClosed() {
 		req := kvapi.NewRangeRequest(offset, cutset).SetLimit(kDatabaseInstanceMax)
 
 		rs := it.dbSystem.Range(req)
@@ -126,7 +132,7 @@ func (it *dbServer) jobDatabaseListSetup() error {
 			if tbl.Engine == "" && tbl.Name != sysDatabaseName {
 				tbl.Engine = storage.DefaultDriver
 
-				wr := kvapi.NewWriteRequest(nsSysDatabaseSpec(tbl.Id), jsonEncode(tbl))
+				wr := kvapi.NewWriteRequest(nsSysDatabaseSpec(tbl.Id), jsonEncode(&tbl))
 				wr.Database = sysDatabaseName
 
 				wr.PrevVersion = item.Meta.Version
@@ -143,7 +149,7 @@ func (it *dbServer) jobDatabaseListSetup() error {
 			it.dbMapMgr.syncDatabase(item.Meta, &tbl)
 
 			if it.status.Uptime == 0 {
-				hlog.Printf("info", "kvgo database %s (%d) started", tbl.Name, tbl.Id)
+				hlog.Printf("info", "kvgo database %s (%s) started", tbl.Name, tbl.Id)
 			}
 
 			offset = item.Key
@@ -157,7 +163,7 @@ func (it *dbServer) jobDatabaseListSetup() error {
 	offset = nsSysDatabaseMap("")
 	cutset = nsSysDatabaseMap("zzzz")
 
-	for !it.close {
+	for !it.isClosed() {
 		req := kvapi.NewRangeRequest(offset, cutset).SetLimit(kDatabaseInstanceMax)
 
 		rs := it.dbSystem.Range(req)
@@ -217,7 +223,13 @@ func (it *dbServer) _jobDatabaseMapSetup(tm *dbMap) error {
 		chg = false
 	)
 
-	if tm.mapData == nil {
+	mapMeta, mapData, err := tm.cloneMapData()
+	if err != nil {
+		return err
+	}
+
+	wasNil := (mapData == nil)
+	if mapData == nil {
 
 		r := kvapi.NewReadRequest(nsSysDatabaseMap(tm.data.Id))
 		r.Database = sysDatabaseName
@@ -235,13 +247,13 @@ func (it *dbServer) _jobDatabaseMapSetup(tm *dbMap) error {
 				return err
 			}
 
-			tm.mapMeta = item.Meta
-			tm.mapData = &m
+			mapMeta = item.Meta
+			mapData = &m
 
 		} else if rs.NotFound() {
 
-			tm.mapMeta = &kvapi.Meta{}
-			tm.mapData = &kvapi.DatabaseMap{
+			mapMeta = &kvapi.Meta{}
+			mapData = &kvapi.DatabaseMap{
 				Id:      tm.data.Id,
 				Version: 1,
 			}
@@ -252,18 +264,37 @@ func (it *dbServer) _jobDatabaseMapSetup(tm *dbMap) error {
 		}
 	}
 
-	if tm.mapData == nil {
+	if mapData == nil {
 		return nil
 	}
 
-	if len(tm.mapData.Shards) == 0 {
-		if !chg {
-			tm.mapData.Version += 1
+	nextMapIncr := func(m *kvapi.DatabaseMap) uint64 {
+		for _, shard := range m.Shards {
+			if m.IncrId < shard.Id {
+				m.IncrId = shard.Id
+			}
+			for _, rep := range shard.Replicas {
+				if m.IncrId < rep.Id {
+					m.IncrId = rep.Id
+				}
+			}
 		}
-		tm.mapData.Shards, chg = []*kvapi.DatabaseMap_Shard{
+		if m.IncrId < 10 {
+			m.IncrId = 10
+		} else {
+			m.IncrId += 1
+		}
+		return m.IncrId
+	}
+
+	if len(mapData.Shards) == 0 {
+		if !chg {
+			mapData.Version += 1
+		}
+		mapData.Shards, chg = []*kvapi.DatabaseMap_Shard{
 			{
-				Id:      tm.nextIncr(),
-				Version: tm.mapData.Version,
+				Id:      nextMapIncr(mapData),
+				Version: mapData.Version,
 				Action:  kShardSetup_In,
 				Updated: timesec(),
 			},
@@ -276,7 +307,7 @@ func (it *dbServer) _jobDatabaseMapSetup(tm *dbMap) error {
 		tm.data.ReplicaNum = maxReplicaCap
 	}
 
-	for _, shard := range tm.mapData.Shards {
+	for _, shard := range mapData.Shards {
 
 		for len(shard.Replicas) < int(tm.data.ReplicaNum) {
 
@@ -291,10 +322,10 @@ func (it *dbServer) _jobDatabaseMapSetup(tm *dbMap) error {
 			}
 
 			if !chg {
-				tm.mapData.Version += 1
+				mapData.Version += 1
 			}
 			rep := &kvapi.DatabaseMap_Replica{
-				Id:      tm.nextIncr(),
+				Id:      nextMapIncr(mapData),
 				StoreId: fitStore.Id,
 				Action:  kReplicaSetup_In,
 			}
@@ -304,7 +335,7 @@ func (it *dbServer) _jobDatabaseMapSetup(tm *dbMap) error {
 		}
 	}
 
-	for i, shard := range tm.mapData.Shards {
+	for i, shard := range mapData.Shards {
 
 		ins := []*kvapi.DatabaseMap_Replica{}
 
@@ -334,9 +365,9 @@ func (it *dbServer) _jobDatabaseMapSetup(tm *dbMap) error {
 		if !chg &&
 			kvapi.AttrAllow(shard.Action, kShardSetup_Out) &&
 			shard.Updated+kShardOutRemove_JobIntervalSeconds < tn {
-			tm.mapData.Version += 1
-			tm.mapData.Updated = timesec()
-			tm.mapData.Shards = append(tm.mapData.Shards[:i], tm.mapData.Shards[i+1:]...)
+			mapData.Version += 1
+			mapData.Updated = timesec()
+			mapData.Shards = append(mapData.Shards[:i], mapData.Shards[i+1:]...)
 			chg = true
 			it.auditLogger.Put("dbmap", "shard %d, out-removed", shard.Id)
 			break
@@ -344,12 +375,12 @@ func (it *dbServer) _jobDatabaseMapSetup(tm *dbMap) error {
 	}
 
 	if chg {
-		wr := kvapi.NewWriteRequest(nsSysDatabaseMap(tm.data.Id), jsonEncode(tm.mapData))
+		wr := kvapi.NewWriteRequest(nsSysDatabaseMap(tm.data.Id), jsonEncode(mapData))
 		wr.Database = sysDatabaseName
-		if tm.mapMeta == nil {
+		if mapMeta == nil {
 			wr.CreateOnly = true
 		} else {
-			wr.PrevVersion = tm.mapMeta.Version
+			wr.PrevVersion = mapMeta.Version
 		}
 		rs, err := it.api.Write(nil, wr)
 		if err != nil {
@@ -359,12 +390,15 @@ func (it *dbServer) _jobDatabaseMapSetup(tm *dbMap) error {
 			return rs.Error()
 		}
 
-		// TODO update meta.version
+		if rs.Meta() != nil {
+			mapMeta = rs.Meta()
+		}
+		tm.setMap(mapMeta, mapData)
+	} else if wasNil {
+		tm.setMap(mapMeta, mapData)
 	}
 
-	var err error
-
-	for _, shard := range tm.mapData.Shards {
+	for _, shard := range mapData.Shards {
 
 		for _, rep := range shard.Replicas {
 
@@ -402,24 +436,21 @@ func (it *dbServer) _jobDatabaseMapSetup(tm *dbMap) error {
 
 func (it *dbServer) jobStatusMergeSetup() error {
 
-	if it.close {
+	if !it.jobEnter() {
 		return nil
 	}
-
-	it.closegw.Add(1)
-	defer func() {
-		it.closegw.Done()
-	}()
+	defer it.jobLeave()
 
 	storeReplicaBounds := map[uint64]int64{}
 
 	tmStatusRefresh := func(tm *dbMap) {
 
-		if tm.mapData == nil {
+		_, mapData := tm.snapshotMap()
+		if mapData == nil {
 			return
 		}
 
-		for _, shard := range tm.mapData.Shards {
+		for _, shard := range mapData.Shards {
 
 			shardVersion := shard.Version
 
@@ -518,10 +549,10 @@ func (it *dbServer) jobOnce() {
 
 func (it *dbServer) jobDatabaseAutoClean() {
 
-	it.closegw.Add(1)
-	defer func() {
-		it.closegw.Done()
-	}()
+	if !it.jobEnter() {
+		return
+	}
+	defer it.jobLeave()
 
 	var (
 		lastCleanTime = time.Now().Unix()
@@ -529,15 +560,20 @@ func (it *dbServer) jobDatabaseAutoClean() {
 	)
 	defer tr.Stop()
 
-	for !it.close {
+	for !it.isClosed() {
 		tr.Reset(1e9)
-		t := <-tr.C
+		var t time.Time
+		select {
+		case <-it.closeCh:
+			return
+		case t = <-tr.C:
+		}
 		if lastCleanTime+600 > t.Unix() {
 			continue
 		}
 
 		it.dbMapMgr.iter(func(tm *dbMap) {
-			for _, rep := range tm.replicas {
+			for _, rep := range tm.snapshotReplicas() {
 				if err := rep._jobCleanTTL(); err != nil {
 					hlog.Printf("error", "kvgo job clean ttl err %s", err.Error())
 				}
@@ -553,10 +589,10 @@ func (it *dbServer) jobDatabaseAutoClean() {
 
 func (it *dbServer) jobDatabaseLogPull(force bool) {
 
-	it.closegw.Add(1)
-	defer func() {
-		it.closegw.Done()
-	}()
+	if !it.jobEnter() {
+		return
+	}
+	defer it.jobLeave()
 
 	var (
 		lastCleanTime = int64(0)
@@ -564,9 +600,14 @@ func (it *dbServer) jobDatabaseLogPull(force bool) {
 	)
 	defer tr.Stop()
 
-	for !it.close {
+	for !it.isClosed() {
 		tr.Reset(1e9)
-		t := <-tr.C
+		var t time.Time
+		select {
+		case <-it.closeCh:
+			return
+		case t = <-tr.C:
+		}
 		if !force && lastCleanTime+5 > t.Unix() {
 			continue
 		}
@@ -576,16 +617,21 @@ func (it *dbServer) jobDatabaseLogPull(force bool) {
 				return
 			}
 
-			for i := 0; i < len(tm.mapData.Shards); i++ {
+			_, mapData := tm.snapshotMap()
+			if mapData == nil {
+				return
+			}
+
+			for i := 0; i < len(mapData.Shards); i++ {
 
 				var (
-					shard    = tm.mapData.Shards[i]
+					shard    = mapData.Shards[i]
 					lowerKey = bytesClone(shard.LowerKey)
 					upperKey = []byte{0xff}
 				)
 
-				if i+1 < len(tm.mapData.Shards) {
-					upperKey = bytesClone(tm.mapData.Shards[i+1].LowerKey)
+				if i+1 < len(mapData.Shards) {
+					upperKey = bytesClone(mapData.Shards[i+1].LowerKey)
 				}
 
 				for _, src := range shard.Replicas {
@@ -647,20 +693,25 @@ func (it *dbServer) jobDatabaseLogPull(force bool) {
 
 func (it *dbServer) mapFlush(tm *dbMap, mapData *kvapi.DatabaseMap, prevVersion uint64) error {
 
-	if prevVersion != tm.mapMeta.Version {
+	curMeta, curData := tm.snapshotMap()
+	if curMeta == nil || curData == nil {
+		return errors.New("map not initialized")
+	}
+
+	if prevVersion != curMeta.Version {
 		return errors.New("meta version confict")
 	}
 
-	if mapData.Version < tm.mapData.Version {
+	if mapData.Version < curData.Version {
 		return errors.New("map-version confict")
 	}
 
-	if mapData.Version == tm.mapData.Version {
+	if mapData.Version == curData.Version {
 		mapData.Version += 1
 	}
 
-	if mapData.IncrId < tm.mapData.IncrId {
-		mapData.IncrId = tm.mapData.IncrId
+	if mapData.IncrId < curData.IncrId {
+		mapData.IncrId = curData.IncrId
 	}
 
 	wr := kvapi.NewWriteRequest(nsSysDatabaseMap(tm.data.Id), jsonEncode(mapData))
@@ -682,8 +733,7 @@ func (it *dbServer) mapFlush(tm *dbMap, mapData *kvapi.DatabaseMap, prevVersion 
 		return errors.New("unspec error")
 	}
 
-	tm.mapMeta = item.Meta
-	tm.mapData = mapData
+	tm.setMap(item.Meta, mapData)
 
 	return nil
 }
@@ -752,36 +802,31 @@ func (it *dbServer) _job_replicaRemoveSetup(tm *dbMap, mapData *kvapi.DatabaseMa
 
 func (it *dbServer) jobKeyMapSetup() error {
 
-	if it.close {
+	if !it.jobEnter() {
 		return nil
 	}
-
-	it.closegw.Add(1)
-	defer func() {
-		it.closegw.Done()
-	}()
+	defer it.jobLeave()
 
 	it.jobSetupMut.Lock()
 	defer it.jobSetupMut.Unlock()
 
 	dbAction := func(tm *dbMap) {
 
+		mapMeta, mapData, err := tm.cloneMapData()
+		if err != nil || mapMeta == nil || mapData == nil {
+			return
+		}
 		var (
-			prevVersion = tm.mapMeta.Version
-			mapData     kvapi.DatabaseMap
+			prevVersion = mapMeta.Version
 			chg         bool
 		)
 
-		if err := objectClone(tm.mapData, &mapData); err != nil {
-			return
-		}
-
-		if it._job_replicaRemoveSetup(tm, &mapData) {
+		if it._job_replicaRemoveSetup(tm, mapData) {
 			chg = true
 		}
 
 		if chg {
-			err := it.mapFlush(tm, &mapData, prevVersion)
+			err := it.mapFlush(tm, mapData, prevVersion)
 			if err != nil {
 			}
 		}
@@ -968,19 +1013,15 @@ func (it *dbServer) jobStoreStatusRefresh() error {
 
 func (it *dbServer) jobDatabasePing() error {
 
-	if it.close {
-		return nil
-	}
-
 	if timesec()-it.status.Uptime > 60 &&
 		mrand.Intn(3) > 0 {
 		return nil
 	}
 
-	it.closegw.Add(1)
-	defer func() {
-		it.closegw.Done()
-	}()
+	if !it.jobEnter() {
+		return nil
+	}
+	defer it.jobLeave()
 
 	it.dbMapMgr.initIter(func(tm *dbMap) {
 

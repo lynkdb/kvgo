@@ -26,14 +26,10 @@ const jobMergeName = "job-merge"
 
 func (it *dbServer) jobShardMergeSetup(force bool) error {
 
-	if it.close {
+	if !it.jobEnter() {
 		return nil
 	}
-
-	it.closegw.Add(1)
-	defer func() {
-		it.closegw.Done()
-	}()
+	defer it.jobLeave()
 
 	var (
 		tn = timesec()
@@ -393,21 +389,19 @@ func (it *dbServer) jobShardMergeSetup(force bool) error {
 		it.jobSetupMut.Lock()
 		defer it.jobSetupMut.Unlock()
 
-		if tm.mapData.Id == sysDatabaseId {
+		mapMeta, mapData, err := tm.cloneMapData()
+		if err != nil || mapMeta == nil || mapData == nil {
 			return
 		}
 
-		var (
-			prevMetaVersion = tm.mapMeta.Version
-			mapData         kvapi.DatabaseMap
-		)
-
-		if err := objectClone(tm.mapData, &mapData); err != nil {
+		if mapData.Id == sysDatabaseId {
 			return
 		}
 
-		if chg := mergeCheck(tm, &mapData); chg {
-			if err := it.mapFlush(tm, &mapData, prevMetaVersion); err != nil {
+		prevMetaVersion := mapMeta.Version
+
+		if chg := mergeCheck(tm, mapData); chg {
+			if err := it.mapFlush(tm, mapData, prevMetaVersion); err != nil {
 			}
 			return
 		}
@@ -424,8 +418,8 @@ func (it *dbServer) jobShardMergeSetup(force bool) error {
 			vs = it.storeMgr.stats(jobMergeName)
 		}
 
-		if chg := mergeSchedule(tm, &mapData); chg {
-			if err := it.mapFlush(tm, &mapData, prevMetaVersion); err != nil {
+		if chg := mergeSchedule(tm, mapData); chg {
+			if err := it.mapFlush(tm, mapData, prevMetaVersion); err != nil {
 			}
 			return
 		}

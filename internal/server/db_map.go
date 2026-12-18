@@ -94,12 +94,52 @@ type dbMap struct {
 }
 
 func (it *dbMap) replica(id uint64) *dbReplica {
-	it.repMut.Lock()
-	defer it.repMut.Unlock()
+	it.repMut.RLock()
+	defer it.repMut.RUnlock()
 	if rep, ok := it.replicas[id]; ok {
 		return rep
 	}
 	return nil
+}
+
+func (it *dbMap) snapshotReplicas() []*dbReplica {
+	it.repMut.RLock()
+	defer it.repMut.RUnlock()
+	res := make([]*dbReplica, 0, len(it.replicas))
+	for _, rep := range it.replicas {
+		res = append(res, rep)
+	}
+	return res
+}
+
+func (it *dbMap) snapshotMap() (*kvapi.Meta, *kvapi.DatabaseMap) {
+	it.mu.RLock()
+	defer it.mu.RUnlock()
+	return it.mapMeta, it.mapData
+}
+
+func (it *dbMap) setMap(meta *kvapi.Meta, data *kvapi.DatabaseMap) {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	it.mapMeta = meta
+	it.mapData = data
+}
+
+func (it *dbMap) cloneMapData() (*kvapi.Meta, *kvapi.DatabaseMap, error) {
+	it.mu.RLock()
+	meta := it.mapMeta
+	data := it.mapData
+	if data == nil {
+		it.mu.RUnlock()
+		return meta, nil, nil
+	}
+	var cloned kvapi.DatabaseMap
+	err := objectClone(data, &cloned)
+	it.mu.RUnlock()
+	if err != nil {
+		return nil, nil, err
+	}
+	return meta, &cloned, nil
 }
 
 func (it *dbMap) tryRemoveReplica(repId uint64) {
@@ -126,6 +166,7 @@ func (it *dbMap) tryInitReplica(
 
 	trep, ok := it.replicas[rep.Id]
 	if !ok {
+		var err error
 		trep, err = NewDatabase(
 			store,
 			it.data.Id,
@@ -134,6 +175,7 @@ func (it *dbMap) tryInitReplica(
 			rep.Id,
 			it.cfg,
 			it.incrMgr,
+			replicaSharedStore(true),
 		)
 		if err != nil {
 			return nil
@@ -213,7 +255,10 @@ func (it *dbMapMgr) getById(id string) *dbMap {
 }
 
 func (it *dbMapMgr) initIter(fn func(tbl *dbMap)) {
-	for _, tm := range it.arrDatabases {
+	it.mu.RLock()
+	arr := append([]*dbMap(nil), it.arrDatabases...)
+	it.mu.RUnlock()
+	for _, tm := range arr {
 		if tm == nil || tm.meta == nil || tm.data == nil || tm.data.ReplicaNum < 1 {
 			continue
 		}
@@ -222,12 +267,13 @@ func (it *dbMapMgr) initIter(fn func(tbl *dbMap)) {
 }
 
 func (it *dbMapMgr) iter(fn func(tbl *dbMap)) {
-	// it.mu.RLock()
-	// defer it.mu.RUnlock()
-	for _, tm := range it.arrDatabases {
-
+	it.mu.RLock()
+	arr := append([]*dbMap(nil), it.arrDatabases...)
+	it.mu.RUnlock()
+	for _, tm := range arr {
+		mapMeta, mapData := tm.snapshotMap()
 		if tm.meta == nil || tm.data == nil || tm.data.ReplicaNum < 1 ||
-			tm.mapMeta == nil || tm.mapData == nil {
+			mapMeta == nil || mapData == nil {
 			continue
 		}
 
@@ -359,6 +405,7 @@ func (it *dbMap) _hitShardConv(hit *kvapi.DatabaseMap_Shard) *dbMapSelectShard {
 		}
 		trep, ok := it.replicas[rep.Id]
 		if !ok {
+			var err error
 			trep, err = NewDatabase(
 				store,
 				it.data.Id,
@@ -367,6 +414,7 @@ func (it *dbMap) _hitShardConv(hit *kvapi.DatabaseMap_Shard) *dbMapSelectShard {
 				rep.Id,
 				it.cfg,
 				it.incrMgr,
+				replicaSharedStore(true),
 			)
 			if err != nil {
 				hlog.Printf("info", "new database err %s", err.Error())
@@ -633,8 +681,8 @@ func (it *dbMap) lookupAllStoreLogOffsets() (map[uint64]uint64, error) {
 
 		for _, rep := range shard.Replicas {
 
-			trep, ok := it.replicas[rep.Id]
-			if !ok {
+			trep := it.replica(rep.Id)
+			if trep == nil {
 				return nil, errors.New("un-init")
 			}
 
@@ -773,6 +821,11 @@ func (it *dbMap) shardReplicaStatusList(
 }
 
 func (it *dbMap) Close() error {
-	it.incrMgr.flush()
+	for _, rep := range it.snapshotReplicas() {
+		rep.Close()
+	}
+	if it.incrMgr != nil {
+		it.incrMgr.flush()
+	}
 	return nil
 }

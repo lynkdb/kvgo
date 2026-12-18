@@ -155,7 +155,7 @@ func (it *dbReplica) logKeyRangeMeta(req *kvapi.LogKeyRangeRequest) (*kvapi.Resu
 	}
 	defer iter.Release()
 
-	for ok := iter.SeekToFirst(); ok && !it.close; ok = iter.Next() {
+	for ok := iter.SeekToFirst(); ok && !it.isClosed(); ok = iter.Next() {
 
 		if len(rs.Items) > 0 && readSize+len(iter.Value()) > limitSize {
 			rs.NextResultSet = true

@@ -61,8 +61,13 @@ type dbReplica struct {
 
 	localStatus dbReplicaStatus
 
-	close bool
+	setKey   string
+	ownStore bool
+
+	closeFlag atomic.Bool
 }
+
+type replicaSharedStore bool
 
 type dbReplicaStatusItem struct {
 	mapVersion uint64
@@ -147,19 +152,24 @@ func NewDatabase(
 		replicaId: replicaId,
 		proposals: map[string]*proposalx{},
 		cfg:       cfg,
+		setKey:    k,
+		ownStore:  true,
 	}
 
 	for _, arg := range args {
 		if arg == nil {
 			continue
 		}
-		switch arg.(type) {
+		switch v := arg.(type) {
 		case *dbIncrDatabase:
-			dt.incrMgr = arg.(*dbIncrDatabase)
+			dt.incrMgr = v
+		case replicaSharedStore:
+			dt.ownStore = !bool(v)
 		}
 	}
 
 	if dt.incrMgr == nil {
+		var err error
 		dt.incrMgr, err = newIncrDatabase(dbId, store)
 		if err != nil {
 			return nil, err
@@ -351,8 +361,12 @@ func (it *dbReplica) logSync(incr, reten uint64) (uint64, error) {
 	return it.logState.Offset, nil
 }
 
+func (it *dbReplica) isClosed() bool {
+	return it.closeFlag.Load()
+}
+
 func (it *dbReplica) Flush() error {
-	if !it.close && it.store != nil {
+	if !it.isClosed() && it.store != nil {
 		return it.store.Flush()
 	}
 	return nil
@@ -360,17 +374,22 @@ func (it *dbReplica) Flush() error {
 
 func (it *dbReplica) Close() error {
 
-	if it.close || it.store == nil {
+	if it.store == nil || !it.closeFlag.CompareAndSwap(false, true) {
 		return nil
 	}
-	it.close = true
 
-	it.incrMgr.flush()
+	dbReplicaMut.Lock()
+	if cur, ok := dbReplicaSet[it.setKey]; ok && cur == it {
+		delete(dbReplicaSet, it.setKey)
+	}
+	dbReplicaMut.Unlock()
+
+	if it.incrMgr != nil {
+		it.incrMgr.flush()
+	}
 
 	{
 		it.verMu.Lock()
-		defer it.verMu.Unlock()
-
 		if it.verCutset > it.verOffset {
 
 			it.verCutset = it.verOffset
@@ -389,9 +408,12 @@ func (it *dbReplica) Close() error {
 				)
 			}
 		}
+		it.verMu.Unlock()
 	}
 
-	it.store.Close()
+	if it.ownStore {
+		it.store.Close()
+	}
 
 	return nil
 }

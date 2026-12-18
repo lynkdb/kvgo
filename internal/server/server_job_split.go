@@ -37,14 +37,10 @@ type _jobSplitShardItem struct {
 
 func (it *dbServer) jobShardSplitSetup() error {
 
-	if it.close {
+	if !it.jobEnter() {
 		return nil
 	}
-
-	it.closegw.Add(1)
-	defer func() {
-		it.closegw.Done()
-	}()
+	defer it.jobLeave()
 
 	var (
 		tn           = timesec()
@@ -186,8 +182,8 @@ func (it *dbServer) jobShardSplitSetup() error {
 
 			for _, rep := range shard.Replicas {
 
-				repInst, ok := tm.replicas[rep.Id]
-				if !ok {
+				repInst := tm.replica(rep.Id)
+				if repInst == nil {
 					continue
 				}
 
@@ -275,8 +271,9 @@ func (it *dbServer) jobShardSplitSetup() error {
 			}
 		}
 
-		if mapData.IncrId < tm.mapData.IncrId {
-			mapData.IncrId = tm.mapData.IncrId
+		_, curMapData := tm.snapshotMap()
+		if curMapData != nil && mapData.IncrId < curMapData.IncrId {
+			mapData.IncrId = curMapData.IncrId
 		}
 
 		it.auditLogger.Put(
@@ -295,21 +292,19 @@ func (it *dbServer) jobShardSplitSetup() error {
 		it.jobSetupMut.Lock()
 		defer it.jobSetupMut.Unlock()
 
-		if tm.mapData.Id == sysDatabaseId {
+		mapMeta, mapData, err := tm.cloneMapData()
+		if err != nil || mapMeta == nil || mapData == nil {
 			return
 		}
 
-		var (
-			prevMetaVersion = tm.mapMeta.Version
-			mapData         kvapi.DatabaseMap
-		)
-
-		if err := objectClone(tm.mapData, &mapData); err != nil {
+		if mapData.Id == sysDatabaseId {
 			return
 		}
 
-		if chg := splitCheck(tm, &mapData); chg {
-			if err := it.mapFlush(tm, &mapData, prevMetaVersion); err != nil {
+		prevMetaVersion := mapMeta.Version
+
+		if chg := splitCheck(tm, mapData); chg {
+			if err := it.mapFlush(tm, mapData, prevMetaVersion); err != nil {
 			}
 			return
 		}
@@ -318,7 +313,7 @@ func (it *dbServer) jobShardSplitSetup() error {
 			return
 		}
 
-		upperShard := splitSchedule(tm, &mapData)
+		upperShard := splitSchedule(tm, mapData)
 		if upperShard == nil {
 			return
 		}
@@ -326,36 +321,19 @@ func (it *dbServer) jobShardSplitSetup() error {
 		hlog.Printf("info", "job updated, database %s, version %d, shards %d",
 			tm.data.Name, upperShard.Version, len(mapData.Shards))
 
-		if err := it.mapFlush(tm, &mapData, prevMetaVersion); err != nil {
+		if err := it.mapFlush(tm, mapData, prevMetaVersion); err != nil {
 			return
 		}
 
 		for _, rep := range upperShard.Replicas {
 
-			if _, ok := tm.replicas[rep.Id]; ok {
+			if tm.replica(rep.Id) != nil {
 				continue
 			}
 
-			store := tm.storeMgr.store(rep.StoreId, tm.data.Id)
-			if store == nil {
+			if repInst := tm.tryInitReplica(upperShard, rep); repInst == nil {
 				continue
 			}
-
-			repInst, err := NewDatabase(
-				store,
-				tm.data.Id,
-				tm.data.Name,
-				upperShard.Id,
-				rep.Id,
-				tm.cfg,
-				tm.incrMgr,
-			)
-			if err != nil {
-				continue
-			}
-
-			tm.replicas[rep.Id] = repInst
-			tm.arrReplicas = append(tm.arrReplicas, repInst)
 
 			tm.setReplicaStatus(rep.Id, func(msRep *kvapi.DatabaseMapStatus_Replica) {
 				msRep.Action = 0

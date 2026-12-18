@@ -35,10 +35,17 @@ import (
 )
 
 func (it *dbServer) taskRun() {
+	if !it.jobEnter() {
+		return
+	}
+	defer it.jobLeave()
+
 	tr := time.NewTimer(1e9)
 	defer tr.Stop()
-	for !it.close {
+	for !it.isClosed() {
 		select {
+		case <-it.closeCh:
+			return
 		case <-tr.C:
 			if err := it.taskRefresh(); err != nil {
 				hlog.Printf("warn", "task refresh err %s", err.Error())
@@ -49,8 +56,8 @@ func (it *dbServer) taskRun() {
 }
 
 func (it *dbServer) taskRefresh() error {
-	it.mu.Lock()
-	defer it.mu.Unlock()
+	it.taskMu.Lock()
+	defer it.taskMu.Unlock()
 	if err := it.taskReplicaListRefresh(false); err != nil {
 		return err
 	}
@@ -62,28 +69,24 @@ func (it *dbServer) taskRefresh() error {
 
 func (it *dbServer) taskReplicaListRefresh(forceRefresh bool) error {
 
-	if it.close {
+	if !it.jobEnter() {
 		return nil
 	}
-
-	it.closegw.Add(1)
-	defer func() {
-		it.closegw.Done()
-	}()
+	defer it.jobLeave()
 
 	it.dbMapMgr.iter(func(tm *dbMap) {
 
-		//
+		mapMeta, mapData := tm.snapshotMap()
 		if tm.meta == nil || tm.data == nil || tm.data.ReplicaNum < 1 ||
-			tm.mapMeta == nil || tm.mapData == nil {
+			mapMeta == nil || mapData == nil {
 			return
 		}
 
 		//
-		it._task_statusRefresh(tm, tm.mapData, forceRefresh)
+		it._task_statusRefresh(tm, mapData, forceRefresh)
 
 		//
-		it._task_replicaRemove(tm, tm.mapData)
+		it._task_replicaRemove(tm, mapData)
 	})
 
 	return nil
@@ -171,14 +174,10 @@ var (
 
 func (it *dbServer) taskSystemStatusRefresh() error {
 
-	if it.close {
+	if !it.jobEnter() {
 		return nil
 	}
-
-	it.closegw.Add(1)
-	defer func() {
-		it.closegw.Done()
-	}()
+	defer it.jobLeave()
 
 	tn := time.Now().Unix()
 	if (it.localSysStatus.Updated + kSysStatus_TaskIntervalSeconds) > tn {

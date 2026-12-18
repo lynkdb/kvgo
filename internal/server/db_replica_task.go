@@ -27,7 +27,7 @@ import (
 func (it *dbReplica) _task_deleteRange(ds *dbServer,
 	shard *kvapi.DatabaseMap_Shard, lowerKey, upperKey []byte,
 ) error {
-	if it.close || it.store == nil {
+	if it.isClosed() || it.store == nil {
 		return errors.New("logic deny")
 	}
 
@@ -75,7 +75,7 @@ func (it *dbReplica) taskStatusRefresh(
 	tm *dbMap,
 	shard *kvapi.DatabaseMap_Shard, lowerKey, upperKey []byte, forceRefresh bool,
 ) error {
-	if it.close || it.store == nil {
+	if it.isClosed() || it.store == nil {
 		return nil
 	}
 

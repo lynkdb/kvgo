@@ -26,14 +26,10 @@ const jobRebalanceName = "job-rebalance"
 
 func (it *dbServer) jobReplicaRebalanceSetup(force bool) error {
 
-	if it.close {
+	if !it.jobEnter() {
 		return nil
 	}
-
-	it.closegw.Add(1)
-	defer func() {
-		it.closegw.Done()
-	}()
+	defer it.jobLeave()
 
 	var (
 		tn = timesec()
@@ -338,21 +334,19 @@ func (it *dbServer) jobReplicaRebalanceSetup(force bool) error {
 		it.jobSetupMut.Lock()
 		defer it.jobSetupMut.Unlock()
 
-		if tm.mapData.Id == sysDatabaseId {
+		mapMeta, mapData, err := tm.cloneMapData()
+		if err != nil || mapMeta == nil || mapData == nil {
 			return
 		}
 
-		var (
-			prevMetaVersion = tm.mapMeta.Version
-			mapData         kvapi.DatabaseMap
-		)
-
-		if err := objectClone(tm.mapData, &mapData); err != nil {
+		if mapData.Id == sysDatabaseId {
 			return
 		}
 
-		if chg := rebalanceCheck(tm, &mapData); chg {
-			if err := it.mapFlush(tm, &mapData, prevMetaVersion); err != nil {
+		prevMetaVersion := mapMeta.Version
+
+		if chg := rebalanceCheck(tm, mapData); chg {
+			if err := it.mapFlush(tm, mapData, prevMetaVersion); err != nil {
 			}
 			return
 		}
@@ -369,35 +363,16 @@ func (it *dbServer) jobReplicaRebalanceSetup(force bool) error {
 			vs = it.storeMgr.stats(jobRebalanceName)
 		}
 
-		reEntry := rebalanceSchedule(tm, &mapData)
+		reEntry := rebalanceSchedule(tm, mapData)
 		if reEntry == nil {
 			return
 		}
 
-		if err := it.mapFlush(tm, &mapData, prevMetaVersion); err != nil {
+		if err := it.mapFlush(tm, mapData, prevMetaVersion); err != nil {
 			return
 		}
 
-		store := tm.storeMgr.store(reEntry.dstReplica.StoreId, tm.data.Id)
-		if store == nil {
-			return
-		}
-
-		trep, err := NewDatabase(
-			store,
-			tm.data.Id,
-			tm.data.Name,
-			reEntry.shard.Id,
-			reEntry.dstReplica.Id,
-			tm.cfg,
-			tm.incrMgr,
-		)
-		if err != nil {
-			return
-		}
-
-		tm.replicas[reEntry.dstReplica.Id] = trep
-		tm.arrReplicas = append(tm.arrReplicas, trep)
+		tm.tryInitReplica(reEntry.shard, reEntry.dstReplica)
 	}
 
 	it.dbMapMgr.iter(dbAction)
