@@ -15,6 +15,8 @@
 package server
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -22,6 +24,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -30,6 +33,10 @@ import (
 	ps_cpu "github.com/shirou/gopsutil/v4/cpu"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 	"github.com/sysinner/innerstack/v2/pkg/inmetrics"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 
 	"github.com/lynkdb/lynkapi/go/lynkapi"
 
@@ -63,10 +70,9 @@ type dbServer struct {
 	cfg     Config
 	cfgFile string
 
-	// grpcListener net.Listener
+	grpcServer *grpc.Server
 
-	api *serviceApiImpl
-	// apiAdmin    *serviceAdminImpl
+	api         *serviceApiImpl
 	apiInternal *serviceApiInternalImpl
 
 	dbSystem *dbReplica
@@ -359,38 +365,63 @@ func (it *dbServer) keyMgrSetup() error {
 	return nil
 }
 
+func grpcRecoveryUnaryInterceptor(
+	ctx context.Context,
+	req any,
+	info *grpc.UnaryServerInfo,
+	handler grpc.UnaryHandler,
+) (resp any, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			hlog.Printf("error", "grpc unary panic in %s: %v\n%s",
+				info.FullMethod, r, string(debug.Stack()))
+			err = status.Errorf(codes.Internal, "internal server error")
+		}
+	}()
+	return handler(ctx, req)
+}
+
+func grpcRecoveryStreamInterceptor(
+	srv any,
+	ss grpc.ServerStream,
+	info *grpc.StreamServerInfo,
+	handler grpc.StreamHandler,
+) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			hlog.Printf("error", "grpc stream panic in %s: %v\n%s",
+				info.FullMethod, r, string(debug.Stack()))
+			err = status.Errorf(codes.Internal, "internal server error")
+		}
+	}()
+	return handler(srv, ss)
+}
+
 func (it *dbServer) netSetup() error {
 
-	lynkServer, err := lynkapi.NewServer(&lynkapi.ServerConfig{
+	serverCfg := &lynkapi.ServerConfig{
 		Bind: it.cfg.Server.Bind,
-	})
-	if err != nil {
-		return err
 	}
-
-	/**
-	host, port, err := net.SplitHostPort(it.cfg.Server.Bind)
-	if err != nil {
-		return err
-	}
-
-	lis, err := net.Listen("tcp", ":"+port)
-	if err != nil {
-		return err
-	}
-	hlog.Printf("info", "server bind %s:%s", host, port)
-
-	it.cfg.Server.Bind = host + ":" + port
 
 	serverOptions := []grpc.ServerOption{
 		grpc.MaxMsgSize(grpcMsgByteMax * 2),
 		grpc.MaxSendMsgSize(grpcMsgByteMax * 2),
 		grpc.MaxRecvMsgSize(grpcMsgByteMax * 2),
-		// testing
 		grpc.ConnectionTimeout(61 * time.Second),
+		grpc.UnaryInterceptor(grpcRecoveryUnaryInterceptor),
+		grpc.StreamInterceptor(grpcRecoveryStreamInterceptor),
 	}
 
-	if it.cfg.Server.AuthTLSCert != nil {
+	if it.cfg.Server.AuthTLSCert != nil &&
+		it.cfg.Server.AuthTLSCert.ServerCertData != "" &&
+		it.cfg.Server.AuthTLSCert.ServerKeyData != "" {
+
+		serverCfg.TLSCert = &lynkapi.TLSCertConfig{
+			KeyFile:  it.cfg.Server.AuthTLSCert.ServerKeyFile,
+			KeyData:  it.cfg.Server.AuthTLSCert.ServerKeyData,
+			CertFile: it.cfg.Server.AuthTLSCert.ServerCertFile,
+			CertData: it.cfg.Server.AuthTLSCert.ServerCertData,
+		}
 
 		cert, err := tls.X509KeyPair(
 			[]byte(it.cfg.Server.AuthTLSCert.ServerCertData),
@@ -398,59 +429,17 @@ func (it *dbServer) netSetup() error {
 		if err != nil {
 			return err
 		}
-
-		certs := credentials.NewServerTLSFromCert(&cert)
-
-		serverOptions = append(serverOptions, grpc.Creds(certs))
+		serverOptions = append(serverOptions, grpc.Creds(credentials.NewServerTLSFromCert(&cert)))
 	}
 
-	grpcServer := grpc.NewServer(serverOptions...)
-
-	// if it.apiAdmin == nil {
-	// 	it.apiAdmin = &serviceAdminImpl{
-	// 		rpcServer: grpcServer,
-	// 		dbServer:  it,
-	// 	}
-	// } else {
-	// 	it.apiAdmin.rpcServer = grpcServer
-	// }
-
-	if it.api == nil {
-		it.api = &serviceApiImpl{
-			rpcServer: grpcServer,
-			dbServer:  it,
-		}
-	} else {
-		it.api.rpcServer = grpcServer
+	lynkServer, err := lynkapi.NewServer(serverCfg)
+	if err != nil {
+		return err
 	}
 
-	if it.apiInternal == nil {
-		it.apiInternal = &serviceApiInternalImpl{
-			rpcServer:      grpcServer,
-			dbServer:       it,
-			serviceApiImpl: it.api,
-		}
-	} else {
-		it.apiInternal.rpcServer = grpcServer
-	}
-
-	kvapi.RegisterKvgoServer(grpcServer, it.api)
-	// kvapi.RegisterKvgoAdminServer(grpcServer, it.apiAdmin)
-	kvapi.RegisterKvgoInternalServer(grpcServer, it.apiInternal)
-
-	{
-		dx := lynkapi.NewService()
-		dx.RegisterService(&AdminService{
-			dbServer: it,
-		})
-
-		lynkapi.RegisterDataxServiceServer(grpcServer, dx)
-	}
-
-	go grpcServer.Serve(lis)
-
-	it.grpcListener = lis
-	*/
+	// Replace the underlying gRPC server with one carrying panic recovery interceptors.
+	lynkServer.GrpcServer = grpc.NewServer(serverOptions...)
+	it.grpcServer = lynkServer.GrpcServer
 
 	if it.api == nil {
 		it.api = &serviceApiImpl{

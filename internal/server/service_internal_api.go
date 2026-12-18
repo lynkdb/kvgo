@@ -38,14 +38,21 @@ func (it *serviceApiInternalImpl) LogRange(
 	breq *kvapi.LogRangeRequest,
 ) (*kvapi.LogRangeResponse, error) {
 
-	tmap, rs := it.serviceApiImpl.valid(ctx, breq.Database)
+	if breq == nil {
+		return newLogRangeResponse(kvapi.Status_InvalidArgument, "request empty"), nil
+	}
+
+	tmap, rs := it.serviceApiImpl.valid(ctx, breq.Database, authPermSysAll)
 	if rs != nil {
-		return newLogRangeResponse(kvapi.Status_InvalidArgument, rs.StatusMessage), nil
+		return newLogRangeResponse(rs.StatusCode, rs.StatusMessage), nil
 	}
 
 	storeIds := tmap.lookupAllStores()
 
-	logToken := newLogRangeToken(breq.OffsetToken)
+	logToken, err := newLogRangeToken(breq.OffsetToken)
+	if err != nil {
+		return newLogRangeResponse(kvapi.Status_InvalidArgument, err.Error()), nil
+	}
 	logToken.nextApply(storeIds)
 
 	return it.dbServer.apiInnerLogRange(breq, tmap, logToken), nil
@@ -56,7 +63,11 @@ func (it *serviceApiInternalImpl) Read(
 	req *kvapi.InnerReadRequest,
 ) (*kvapi.ResultSet, error) {
 
-	tmap, rs := it.serviceApiImpl.valid(ctx, req.Database)
+	if req == nil {
+		return newResultSetWithClientError("request empty"), nil
+	}
+
+	tmap, rs := it.serviceApiImpl.valid(ctx, req.Database, authPermSysAll)
 	if rs != nil {
 		return rs, nil
 	}
@@ -66,7 +77,7 @@ func (it *serviceApiInternalImpl) Read(
 		return nil, err
 	}
 
-	logToken := newLogRangeToken("")
+	logToken, _ := newLogRangeToken("")
 	logToken.indexApply(storeLogOffsets)
 
 	var (
@@ -89,6 +100,9 @@ func (it *serviceApiInternalImpl) Read(
 			// TODO
 			hlog.Printf("debug", "key(%s) not found", string(key))
 			continue
+		}
+		if !ss.OK() {
+			return nil, ss.Error()
 		}
 
 		item2, err := kvapi.KeyValueDecode(ss.Bytes())
@@ -114,5 +128,14 @@ func (it *serviceApiInternalImpl) Range(
 	ctx context.Context,
 	breq *kvapi.RangeRequest,
 ) (*kvapi.ResultSet, error) {
-	return it.serviceApiImpl.Range(ctx, breq)
+	if breq == nil {
+		return newResultSetWithClientError("range request empty"), nil
+	}
+
+	tmap, rs := it.serviceApiImpl.valid(ctx, breq.Database, authPermSysAll)
+	if rs != nil {
+		return rs, nil
+	}
+
+	return it.serviceApiImpl.rangeRead(tmap, breq), nil
 }

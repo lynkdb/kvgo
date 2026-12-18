@@ -747,7 +747,7 @@ func (it *dbServer) apiInnerLogRange(req *kvapi.LogRangeRequest,
 			return rs
 		}
 
-		logToken := newLogRangeToken("")
+		logToken, _ := newLogRangeToken("")
 		logToken.indexApply(storeLogOffsets)
 
 		rs.NextOffsetToken = logToken.encode()
@@ -755,6 +755,10 @@ func (it *dbServer) apiInnerLogRange(req *kvapi.LogRangeRequest,
 	} else {
 		rs.NextOffsetToken = token.encode()
 		// hlog.Printf("info", "log next token %v", token.data1)
+	}
+
+	if rs.Status != nil && rs.Status.Code != 0 {
+		return rs
 	}
 
 	if len(rs.Items) == 0 && !rs.LogOffsetOutrange {

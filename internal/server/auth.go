@@ -49,5 +49,70 @@ func appAuthParse(
 	ctx context.Context,
 	keyMgr *inauth.AccessKeyManager,
 ) (inauth.AppValidator, error) {
+	if ctx != nil {
+		if av := inauth.AppContext(ctx); av != nil && av.AccessKey().Id != "" {
+			return av, nil
+		}
+	}
 	return inauth.NewGrpcAppValidator(ctx, keyMgr)
+}
+
+func roleHasPermission(roles []string, perm string) bool {
+	for _, rname := range roles {
+		for _, role := range defaultRoles {
+			if role.Name == rname {
+				for _, p := range role.Permissions {
+					if p == perm {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func authAllow(av inauth.AppValidator, dbName, perm string) bool {
+	if av == nil {
+		return false
+	}
+
+	if dbName == sysDatabaseName || perm == authPermSysAll {
+		return av.Allow(authPermSysAll)
+	}
+
+	if av.Allow(authPermSysAll) {
+		return true
+	}
+
+	if perm == "" {
+		return av.Allow(AuthScopeDatabase) || av.Allow(AuthScopeDatabase+"/"+dbName)
+	}
+
+	if av.Allow(perm) {
+		return true
+	}
+
+	ak := av.AccessKey()
+	roleOK := len(ak.Roles) == 0 || roleHasPermission(ak.Roles, perm)
+
+	switch perm {
+	case authPermDatabaseRead:
+		if av.Allow(AuthScopeDatabase+":ro") || av.Allow(AuthScopeDatabase+"/"+dbName+":ro") {
+			return true
+		}
+		if (av.Allow(AuthScopeDatabase) || av.Allow(AuthScopeDatabase+"/"+dbName)) && roleOK {
+			return true
+		}
+
+	case authPermDatabaseWrite:
+		if av.Allow(AuthScopeDatabase+":rw") || av.Allow(AuthScopeDatabase+"/"+dbName+":rw") {
+			return true
+		}
+		if (av.Allow(AuthScopeDatabase) || av.Allow(AuthScopeDatabase+"/"+dbName)) && roleOK {
+			return true
+		}
+	}
+
+	return false
 }

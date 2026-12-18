@@ -64,7 +64,11 @@ func (it *dbReplica) _jobCleanTTL() error {
 		logMeta, err := kvapi.LogDecode(bytesClone(iter.Value()))
 		if err != nil || len(iter.Key()) < 9 {
 			batch.Delete(bytesClone(iter.Key()))
-			hlog.Printf("warn", "db err %s", err.Error())
+			if err != nil {
+				hlog.Printf("warn", "db ttl decode err %s", err.Error())
+			} else {
+				hlog.Printf("warn", "db ttl invalid key length %d", len(iter.Key()))
+			}
 			continue
 		}
 

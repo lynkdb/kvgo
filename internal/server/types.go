@@ -17,6 +17,7 @@ package server
 import (
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"sort"
 )
 
@@ -78,31 +79,53 @@ type JobTransferInOffset struct {
 	Stats JobTransferInOffsetStats `json:"stats"`
 }
 
-func newLogRangeToken(s string) *logRangeToken {
+const (
+	logRangeTokenVersion   uint64 = 1
+	logRangeTokenMaxBytes  int    = 64 << 10
+)
+
+func newLogRangeToken(s string) (*logRangeToken, error) {
 	tk := &logRangeToken{
-		version: 1,
+		version: logRangeTokenVersion,
 		index1:  map[uint64]uint64{},
 	}
-	if len(s) > 0 {
-		b, err := base64.StdEncoding.DecodeString(s)
-		if err == nil {
-			for i := 0; i < len(b); {
-				v, n := binary.Uvarint(b[i:])
-				if i == 0 {
-					tk.version = v
-				} else {
-					tk.data1 = append(tk.data1, v)
-				}
-				i += n
-			}
-			if len(tk.data1)%2 == 0 {
-				for i := 1; i < len(tk.data1); i += 2 {
-					tk.index1[tk.data1[i-1]] = tk.data1[i]
-				}
-			}
-		}
+	if len(s) == 0 {
+		return tk, nil
 	}
-	return tk
+
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return nil, errors.New("invalid offset token")
+	}
+	if len(b) == 0 || len(b) > logRangeTokenMaxBytes {
+		return nil, errors.New("invalid offset token size")
+	}
+
+	for i := 0; i < len(b); {
+		v, n := binary.Uvarint(b[i:])
+		if n <= 0 {
+			return nil, errors.New("invalid offset token encoding")
+		}
+		if i == 0 {
+			if v != logRangeTokenVersion {
+				return nil, errors.New("unsupported offset token version")
+			}
+			tk.version = v
+		} else {
+			tk.data1 = append(tk.data1, v)
+		}
+		i += n
+	}
+
+	if len(tk.data1)%2 != 0 {
+		return nil, errors.New("invalid offset token length")
+	}
+
+	for i := 1; i < len(tk.data1); i += 2 {
+		tk.index1[tk.data1[i-1]] = tk.data1[i]
+	}
+
+	return tk, nil
 }
 
 func (it *logRangeToken) indexApply(storeOffsets map[uint64]uint64) {

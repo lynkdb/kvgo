@@ -420,9 +420,9 @@ func (it *dbReplica) Read(req *kvapi.ReadRequest) *kvapi.ResultSet {
 		if ss.OK() {
 
 			item, err := kvapi.KeyValueDecode(ss.Bytes())
-			item.Key = k
-			if err == nil {
-				if item.Meta.Expired > 0 && item.Meta.Expired <= updated {
+			if err == nil && item != nil {
+				item.Key = k
+				if item.Meta != nil && item.Meta.Expired > 0 && item.Meta.Expired <= updated {
 					if len(req.Keys) == 1 {
 						rs.StatusCode = kvapi.Status_NotFound
 					} else {
@@ -435,7 +435,11 @@ func (it *dbReplica) Read(req *kvapi.ReadRequest) *kvapi.ResultSet {
 					rs.Items = append(rs.Items, item)
 				}
 			} else {
-				rs.StatusCode, rs.StatusMessage = kvapi.Status_ServerError, err.Error()
+				errMsg := "decode key value failed"
+				if err != nil {
+					errMsg = err.Error()
+				}
+				rs.StatusCode, rs.StatusMessage = kvapi.Status_ServerError, errMsg
 			}
 
 		} else {

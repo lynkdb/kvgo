@@ -47,16 +47,17 @@ type dbIncrManager struct {
 
 func newIncrManager(store storage.Conn) (*dbIncrManager, error) {
 
-	var (
-		mgr = &dbIncrManager{
-			store: store,
-			dbs:   map[string]*dbIncrDatabase{},
-		}
-		iter, _ = store.NewIterator(&storage.IterOptions{
-			LowerKey: nsSysDatabaseIncr(""),
-			UpperKey: nsSysDatabaseIncr("zzzz"),
-		})
-	)
+	mgr := &dbIncrManager{
+		store: store,
+		dbs:   map[string]*dbIncrDatabase{},
+	}
+	iter, err := store.NewIterator(&storage.IterOptions{
+		LowerKey: nsSysDatabaseIncr(""),
+		UpperKey: nsSysDatabaseIncr("zzzz"),
+	})
+	if err != nil {
+		return nil, err
+	}
 	defer iter.Release()
 
 	testPrintf("load incr ... ...")

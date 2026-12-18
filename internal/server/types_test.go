@@ -35,7 +35,10 @@ func Test_LogRangeToken(t *testing.T) {
 	token := tk.encode()
 	t.Logf("tk str %s, len %d", token, len(token))
 
-	token2 := newLogRangeToken(token)
+	token2, err := newLogRangeToken(token)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if token != token2.encode() {
 		t.Fatal("diff fail")
 	}

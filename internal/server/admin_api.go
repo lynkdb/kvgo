@@ -25,6 +25,7 @@ import (
 
 	"github.com/hooto/hlog4g/hlog"
 	"github.com/lynkdb/lynkapi/go/lynkapi"
+	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
 	"github.com/lynkdb/kvgo/v2/pkg/kvapi"
 	"github.com/lynkdb/kvgo/v2/pkg/storage"
@@ -370,7 +371,7 @@ func (it *AdminService) PreMethod(ctx context.Context) (context.Context, error) 
 		return ctx, errors.New("permission denied: " + authPermSysAll)
 	}
 
-	return ctx, nil
+	return inauth.NewAppContext(ctx, av), nil
 }
 
 type JobListRequest struct{}

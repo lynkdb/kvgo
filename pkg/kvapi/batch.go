@@ -69,26 +69,42 @@ func (it *BatchRequest) Range(lowerKey, upperKey []byte) *RangeRequest {
 
 func (it *BatchRequest) Valid() error {
 
+	if it == nil {
+		return errors.New("batch request empty")
+	}
+
 	for _, req := range it.Items {
 
-		if req.Value == nil {
+		if req == nil || req.Value == nil {
 			return errors.New("request empty")
 		}
 
 		reqDatabase := ""
 
-		switch req.Value.(type) {
+		switch v := req.Value.(type) {
 		case *RequestUnion_Write:
-			reqDatabase = req.Value.(*RequestUnion_Write).Write.Database
+			if v.Write == nil {
+				return errors.New("write request empty")
+			}
+			reqDatabase = v.Write.Database
 
 		case *RequestUnion_Delete:
-			reqDatabase = req.Value.(*RequestUnion_Delete).Delete.Database
+			if v.Delete == nil {
+				return errors.New("delete request empty")
+			}
+			reqDatabase = v.Delete.Database
 
 		case *RequestUnion_Read:
-			reqDatabase = req.Value.(*RequestUnion_Read).Read.Database
+			if v.Read == nil {
+				return errors.New("read request empty")
+			}
+			reqDatabase = v.Read.Database
 
 		case *RequestUnion_Range:
-			reqDatabase = req.Value.(*RequestUnion_Range).Range.Database
+			if v.Range == nil {
+				return errors.New("range request empty")
+			}
+			reqDatabase = v.Range.Database
 
 		default:
 			return errors.New("invalid request type")
