@@ -56,7 +56,7 @@ func Test_ServiceApi_RepX(t *testing.T) {
 		if rs := sess.ac.Exec(req); !rs.OK() {
 			t.Fatal(rs.Err())
 		} else {
-			t.Logf("database create ok, meta %v", *rs.Data)
+			t.Logf("database create ok, meta %v", rs.Data)
 		}
 
 		req = lynkapi.NewRequest("AdminService", "DatabaseList", &kvapi.DatabaseListRequest{})

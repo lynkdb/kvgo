@@ -112,6 +112,12 @@ func (it *dbMap) snapshotReplicas() []*dbReplica {
 	return res
 }
 
+func (it *dbMap) snapshotDatabase() (*kvapi.Meta, *kvapi.Database) {
+	it.mu.RLock()
+	defer it.mu.RUnlock()
+	return it.meta, it.data
+}
+
 func (it *dbMap) snapshotMap() (*kvapi.Meta, *kvapi.DatabaseMap) {
 	it.mu.RLock()
 	defer it.mu.RUnlock()
@@ -198,15 +204,20 @@ func (it *dbMap) iterStatusDisplay(fn func(
 		as := []string{}
 		for _, rep := range shard.Replicas {
 			if repInst := it.replica(rep.Id); repInst != nil {
+				repInst.localStatus.mu.Lock()
+				actionAttr := repInst.localStatus.action.attr
+				usedVal := repInst.localStatus.storageUsed.value
+				usedUpdated := repInst.localStatus.storageUsed.updated
+				repInst.localStatus.mu.Unlock()
 				as = append(as, fmt.Sprintf(
 					"#%d %s %s %dM %ds",
 					rep.Id,
 					ReplicaActionDisplay(
 						rep.Action,
 					),
-					ReplicaActionDisplay(repInst.localStatus.action.attr),
-					repInst.localStatus.storageUsed.value,
-					timesec()-repInst.localStatus.storageUsed.updated,
+					ReplicaActionDisplay(actionAttr),
+					usedVal,
+					timesec()-usedUpdated,
 				))
 			} else {
 				as = append(as, fmt.Sprintf("#%d %s %s %d -1", rep.Id,
@@ -259,7 +270,11 @@ func (it *dbMapMgr) initIter(fn func(tbl *dbMap)) {
 	arr := append([]*dbMap(nil), it.arrDatabases...)
 	it.mu.RUnlock()
 	for _, tm := range arr {
-		if tm == nil || tm.meta == nil || tm.data == nil || tm.data.ReplicaNum < 1 {
+		if tm == nil {
+			continue
+		}
+		meta, data := tm.snapshotDatabase()
+		if meta == nil || data == nil || data.ReplicaNum < 1 {
 			continue
 		}
 		fn(tm)
@@ -271,8 +286,9 @@ func (it *dbMapMgr) iter(fn func(tbl *dbMap)) {
 	arr := append([]*dbMap(nil), it.arrDatabases...)
 	it.mu.RUnlock()
 	for _, tm := range arr {
+		meta, data := tm.snapshotDatabase()
 		mapMeta, mapData := tm.snapshotMap()
-		if tm.meta == nil || tm.data == nil || tm.data.ReplicaNum < 1 ||
+		if meta == nil || data == nil || data.ReplicaNum < 1 ||
 			mapMeta == nil || mapData == nil {
 			continue
 		}
@@ -307,9 +323,13 @@ func (it *dbMapMgr) syncDatabase(meta *kvapi.Meta, data *kvapi.Database) *dbMap 
 		it.databases[data.Id] = pt
 		it.arrDatabases = append(it.arrDatabases, pt)
 		it.indexes[data.Name] = data.Id
-	} else if pt.meta == nil || meta.Version > pt.meta.Version {
-		pt.meta = meta
-		pt.data = data
+	} else {
+		pt.mu.Lock()
+		if pt.meta == nil || meta.Version > pt.meta.Version {
+			pt.meta = meta
+			pt.data = data
+		}
+		pt.mu.Unlock()
 	}
 	return pt
 }

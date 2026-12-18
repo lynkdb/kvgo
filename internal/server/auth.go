@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"sync"
 
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 	"google.golang.org/grpc/credentials"
@@ -41,8 +42,28 @@ func NewSystemAccessKey() *inauth.AccessKey {
 	return key
 }
 
+type safePerRPCCredentials struct {
+	mu   sync.Mutex
+	base credentials.PerRPCCredentials
+}
+
+func (it *safePerRPCCredentials) GetRequestMetadata(
+	ctx context.Context,
+	uri ...string,
+) (map[string]string, error) {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	return it.base.GetRequestMetadata(ctx, uri...)
+}
+
+func (it *safePerRPCCredentials) RequireTransportSecurity() bool {
+	return it.base.RequireTransportSecurity()
+}
+
 func newAppCredential(key *inauth.AccessKey) credentials.PerRPCCredentials {
-	return inauth.NewGrpcAppCredential(key)
+	return &safePerRPCCredentials{
+		base: inauth.NewGrpcAppCredential(key),
+	}
 }
 
 func appAuthParse(

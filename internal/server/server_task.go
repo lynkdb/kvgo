@@ -76,8 +76,9 @@ func (it *dbServer) taskReplicaListRefresh(forceRefresh bool) error {
 
 	it.dbMapMgr.iter(func(tm *dbMap) {
 
+		meta, data := tm.snapshotDatabase()
 		mapMeta, mapData := tm.snapshotMap()
-		if tm.meta == nil || tm.data == nil || tm.data.ReplicaNum < 1 ||
+		if meta == nil || data == nil || data.ReplicaNum < 1 ||
 			mapMeta == nil || mapData == nil {
 			return
 		}
@@ -124,11 +125,16 @@ func (it *dbServer) _task_statusRefresh(tm *dbMap, mapData *kvapi.DatabaseMap, f
 
 func (it *dbServer) _task_replicaRemove(tm *dbMap, mapData *kvapi.DatabaseMap) {
 
+	_, dbData := tm.snapshotDatabase()
+	if dbData == nil {
+		return
+	}
+
 	for i := 0; i < len(mapData.Shards); i++ {
 
 		var shard = mapData.Shards[i]
 
-		if len(shard.Replicas) <= int(tm.data.ReplicaNum) {
+		if len(shard.Replicas) <= int(dbData.ReplicaNum) {
 			continue
 		}
 

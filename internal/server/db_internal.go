@@ -78,7 +78,7 @@ func newIncrManager(store storage.Conn) (*dbIncrManager, error) {
 		dbIncr.init(store)
 
 		mgr.dbs[dbIncr.Id] = &dbIncr
-		hlog.Printf("info", "init load incr database %s", string(jsonEncode(dbIncr)))
+		hlog.Printf("info", "init load incr database %s", string(jsonEncode(&dbIncr)))
 	}
 
 	return mgr, nil
@@ -204,18 +204,28 @@ func (it *dbIncrDatabase) sync(ns string, incr, set uint64, key []byte) (uint32,
 		return item.Id, item.Offset, nil
 	}
 
-	var kid uint64 = 0
+	var (
+		kid uint64 = 0
+		tn         = time.Now().Unix()
+	)
 	if len(key) > 0 {
-		kid = xxhash.Sum64(key)
-		if p, ok := it.cache[kid]; ok {
-			return item.Id, uint64(p[0]), nil
+		h := xxhash.New()
+		h.WriteString(ns)
+		h.Write([]byte{0})
+		h.Write(key)
+		kid = h.Sum64()
+		if set == 0 {
+			if p, ok := it.cache[kid]; ok {
+				if p[1]+10 >= tn {
+					return item.Id, uint64(p[0]), nil
+				}
+				delete(it.cache, kid)
+			}
 		}
 	}
 
 	if set > 0 && set > item.Offset {
 		incr += (set - item.Offset)
-		// testPrintf("incr item, db %s, ns %s, set -> incr %d %d, offset %d, cutset %d",
-		// 	it.Id, ns, set, incr, item.Offset, item.Cutset)
 	}
 
 	if incr > 0 {
@@ -229,11 +239,7 @@ func (it *dbIncrDatabase) sync(ns string, incr, set uint64, key []byte) (uint32,
 		}
 	}
 
-	// testPrintf("incr item, db %s, ns %s, set -> incr %d %d, offset %d, cutset %d",
-	// 	it.Id, ns, set, incr, item.Offset, item.Cutset)
-
 	if it.chg {
-		// testPrintf("incr item, db %s, flush %s", it.Id, string(jsonEncode(it)))
 		if rs := it.store.Put(nsSysDatabaseIncr(it.Id), jsonEncode(it), &storage.WriteOptions{
 			Sync: true,
 		}); !rs.OK() {
@@ -243,10 +249,7 @@ func (it *dbIncrDatabase) sync(ns string, incr, set uint64, key []byte) (uint32,
 		hlog.Printf("info", "db #%s incr flush %s", it.Id, string(jsonEncode(it)))
 	}
 
-	// testPrintf("incr item, db %s, ns %s, set %d, offset %d, cutset %d", it.Id, ns, set, item.Offset, item.Cutset)
-
 	if len(it.cache) > 1000 {
-		tn := time.Now().Unix()
 		dels := []uint64{}
 		for k, v := range it.cache {
 			if v[1]+10 < tn {
@@ -258,7 +261,11 @@ func (it *dbIncrDatabase) sync(ns string, incr, set uint64, key []byte) (uint32,
 		}
 	}
 	if len(key) > 0 {
-		it.cache[kid] = []int64{int64(item.Offset), time.Now().Unix()}
+		cacheVal := item.Offset
+		if set > 0 && set <= item.Offset {
+			cacheVal = set
+		}
+		it.cache[kid] = []int64{int64(cacheVal), tn}
 	}
 	return item.Id, item.Offset, nil
 }

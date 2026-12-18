@@ -445,8 +445,9 @@ func (it *dbServer) jobStatusMergeSetup() error {
 
 	tmStatusRefresh := func(tm *dbMap) {
 
+		_, dbData := tm.snapshotDatabase()
 		_, mapData := tm.snapshotMap()
-		if mapData == nil {
+		if dbData == nil || mapData == nil {
 			return
 		}
 
@@ -473,7 +474,7 @@ func (it *dbServer) jobStatusMergeSetup() error {
 					continue
 				}
 
-				if tm.data.ReplicaNum == 1 {
+				if dbData.ReplicaNum == 1 {
 					actions[kReplicaStatus_Ready] = 1
 
 				} else {
@@ -506,18 +507,23 @@ func (it *dbServer) jobStatusMergeSetup() error {
 						// testPrintf("shard %d, rep %d, actions %v", shard.Id, rep.Id, actions)
 					}
 
-					if actions[kReplicaStatus_Ready]*2 > int(tm.data.ReplicaNum) {
+					if actions[kReplicaStatus_Ready]*2 > int(dbData.ReplicaNum) {
 
+						repInst.localStatus.mu.Lock()
 						repInst.localStatus.action.attr |= kReplicaStatus_Ready
 						repInst.localStatus.action.mapVersion = shardVersion
 						repInst.localStatus.action.updated = timesec()
+						usedVal := repInst.localStatus.storageUsed.value
+						usedCount := repInst.localStatus.storageUsed.count
+						usedKeyStats := append([]*kvapi.DatabaseMapStatus_KeyStat(nil), repInst.localStatus.storageUsed.keyStats...)
+						repInst.localStatus.mu.Unlock()
 
 						tm.setReplicaStatus(rep.Id, func(s *kvapi.DatabaseMapStatus_Replica) {
 							s.Action |= kReplicaStatus_Ready
 							s.MapVersion = shardVersion
-							s.Used = repInst.localStatus.storageUsed.value
-							s.Keys = repInst.localStatus.storageUsed.count
-							s.KeyStats = repInst.localStatus.storageUsed.keyStats
+							s.Used = usedVal
+							s.Keys = usedCount
+							s.KeyStats = usedKeyStats
 							s.Updated = timesec()
 							s.LogVersion, _ = repInst.logSync(0, 0)
 						})
@@ -616,7 +622,8 @@ func (it *dbServer) jobDatabaseLogPull(force bool) {
 		}
 		it.dbMapMgr.iter(func(tm *dbMap) {
 
-			if tm.data.ReplicaNum <= 1 {
+			_, dbData := tm.snapshotDatabase()
+			if dbData == nil || dbData.ReplicaNum <= 1 {
 				return
 			}
 
@@ -1028,10 +1035,15 @@ func (it *dbServer) jobDatabasePing() error {
 
 	it.dbMapMgr.initIter(func(tm *dbMap) {
 
+		_, dbData := tm.snapshotDatabase()
+		if dbData == nil || dbData.Name != sysDatabaseName {
+			return
+		}
+
 		if mrand.Intn(2) == 0 {
 
 			wr := kvapi.NewWriteRequest(jobDatabasePing_MagicKey, randBytes(20))
-			wr.Database = tm.data.Name
+			wr.Database = dbData.Name
 
 			// wr.SetTTL(60e3)
 
@@ -1046,7 +1058,7 @@ func (it *dbServer) jobDatabasePing() error {
 		} else {
 
 			wr := kvapi.NewDeleteRequest(jobDatabasePing_MagicKey)
-			wr.Database = tm.data.Name
+			wr.Database = dbData.Name
 
 			rs, err := it.api.Delete(nil, wr)
 			if err != nil {

@@ -61,7 +61,7 @@ func Test_DatabaseReplica_Task(t *testing.T) {
 		if rs := sess.ac.Exec(req); !rs.OK() {
 			t.Fatal(rs.Err())
 		} else {
-			t.Logf("database create ok, meta %v", *rs.Data)
+			t.Logf("database create ok, meta %v", rs.Data)
 		}
 	}
 

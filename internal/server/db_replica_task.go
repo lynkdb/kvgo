@@ -89,24 +89,23 @@ func (it *dbReplica) taskStatusRefresh(
 
 	refreshStorageUsed := func() error {
 
+		it.localStatus.mu.Lock()
+		prevUpdated := it.localStatus.storageUsed.updated
+		prevMapVersion := it.localStatus.storageUsed.mapVersion
+		prevValue := it.localStatus.storageUsed.value
+		prevCountUpdated := it.localStatus.storageUsed.countUpdated
+		it.localStatus.mu.Unlock()
+
 		if (kvapi.AttrAllow(shard.Action, kShardSetup_SplitIn) ||
 			kvapi.AttrAllow(shard.Action, kShardSetup_SplitOut) ||
-			kvapi.AttrAllow(shard.Action, kShardSetup_Rebalance)) && absInt64(tn-it.localStatus.storageUsed.updated) > 60 {
+			kvapi.AttrAllow(shard.Action, kShardSetup_Rebalance)) && absInt64(tn-prevUpdated) > 60 {
 			//
 		} else if !forceRefresh &&
-			it.localStatus.storageUsed.mapVersion == shard.Version &&
-			it.localStatus.storageUsed.updated+dbReplicaStatusRefresh_IntervalSecond > tn &&
+			prevMapVersion == shard.Version &&
+			prevUpdated+dbReplicaStatusRefresh_IntervalSecond > tn &&
 			it.localStatus.kvWriteSize.Load() < kShardSplit_CapacitySize_Fresh {
-			// testPrintf("replica %d, version diff %v, sec %d, kv-write-size %d %d",
-			// 	it.replicaId,
-			// 	it.localStatus.storageUsed.mapVersion == shard.Version,
-			// 	tn-it.localStatus.storageUsed.updated,
-			// 	it.localStatus.kvWriteKeys.Load(), it.localStatus.kvWriteSize.Load()/(1<<20))
 			return nil
 		}
-
-		// testPrintf("replica %d, kv-write-size %d %d",
-		// 	it.replicaId, it.localStatus.kvWriteKeys.Load(), it.localStatus.kvWriteSize.Load()/(1<<20))
 
 		var (
 			lowerKey = bytesClone(lowerKey)
@@ -124,77 +123,89 @@ func (it *dbReplica) taskStatusRefresh(
 			return err
 		}
 
-		// testPrintf("replica status refresh : rep %d:%d ver %d+, write-size %d db-size %d, key %v",
-		// 	shard.Id, it.replicaId, int64(shard.Version)-int64(it.localStatus.storageUsed.mapVersion),
-		// 	it.localStatus.kvWriteSize.Load()/(1<<20), rs[0]/(1<<20),
-		// 	string(lowerKey))
-
 		ir := float64(0)
-		if r := it.localStatus.storageUsed.value; r > 0 {
-			ir = float64(absInt64((rs[0]/(1<<20))-r)) / float64(r)
+		if prevValue > 0 {
+			ir = float64(absInt64((rs[0]/(1<<20))-prevValue)) / float64(prevValue)
 		}
 
-		it.localStatus.storageUsed.mapVersion = shard.Version
-		it.localStatus.storageUsed.updated = tn
+		var (
+			newCount    int64
+			hasNewCount bool
+			newKeyStats []*kvapi.DatabaseMapStatus_KeyStat
+			updateStats = ir > 0.05 || prevCountUpdated+dbReplicaStatusRefresh_KeyStatIntervalSecond < tn
+		)
 
-		if ir > 0.05 ||
-			it.localStatus.storageUsed.countUpdated+dbReplicaStatusRefresh_KeyStatIntervalSecond < tn {
-
-			it.localStatus.storageUsed.value = rs[0] / (1 << 20)
-			it.localStatus.storageUsed.countUpdated = tn
+		if updateStats {
 			t0 := time.Now()
+			_, dbData := tm.snapshotDatabase()
 
-			if rs, err := it.store.KeyStats(&storage.IterOptions{
+			if krs, err := it.store.KeyStats(&storage.IterOptions{
 				LowerKey: keyEncode(nsKeyMeta, lowerKey),
 				UpperKey: keyEncode(nsKeyMeta, upperKey),
 			}); err == nil {
-				it.localStatus.storageUsed.count = rs.Keys
+				newCount = krs.Keys
+				hasNewCount = true
 			}
 
-			it.localStatus.storageUsed.keyStats = []*kvapi.DatabaseMapStatus_KeyStat{}
-			for _, ks := range tm.data.KeyStats {
-				if len(ks.Key) == 0 {
-					continue
-				}
-				if bytes.Compare(ks.Key, lowerKey) < 0 ||
-					bytes.Compare(ks.Key, upperKey) > 0 {
-					continue
-				}
+			newKeyStats = []*kvapi.DatabaseMapStatus_KeyStat{}
+			if dbData != nil {
+				for _, ks := range dbData.KeyStats {
+					if len(ks.Key) == 0 {
+						continue
+					}
+					if bytes.Compare(ks.Key, lowerKey) < 0 ||
+						bytes.Compare(ks.Key, upperKey) > 0 {
+						continue
+					}
 
-				smb, err := it.store.SizeOf([]*storage.IterOptions{
-					{
-						LowerKey: keyEncode(nsKeyData, ks.Key),
-						UpperKey: keyEncode(nsKeyData, append(ks.Key, 0xff)),
-					},
-				})
-				if err != nil {
-					continue
-				}
-
-				if rs, err := it.store.KeyStats(&storage.IterOptions{
-					LowerKey: keyEncode(nsKeyMeta, ks.Key),
-					UpperKey: keyEncode(nsKeyMeta, append(ks.Key, 0xff)),
-				}); err == nil {
-					it.localStatus.storageUsed.keyStats = append(
-						it.localStatus.storageUsed.keyStats,
-						&kvapi.DatabaseMapStatus_KeyStat{
-							Key:    ks.Key,
-							Num:    rs.Keys,
-							SizeMb: smb[0] / (1 << 20),
+					smb, err := it.store.SizeOf([]*storage.IterOptions{
+						{
+							LowerKey: keyEncode(nsKeyData, ks.Key),
+							UpperKey: keyEncode(nsKeyData, append(bytesClone(ks.Key), 0xff)),
 						},
-					)
+					})
+					if err != nil {
+						continue
+					}
+
+					if krs, err := it.store.KeyStats(&storage.IterOptions{
+						LowerKey: keyEncode(nsKeyMeta, ks.Key),
+						UpperKey: keyEncode(nsKeyMeta, append(bytesClone(ks.Key), 0xff)),
+					}); err == nil {
+						newKeyStats = append(
+							newKeyStats,
+							&kvapi.DatabaseMapStatus_KeyStat{
+								Key:    ks.Key,
+								Num:    krs.Keys,
+								SizeMb: smb[0] / (1 << 20),
+							},
+						)
+					}
 				}
+				hlog.Printf(
+					"info",
+					"db %s, replica key-stats refresh rep %d:%d, chg-rate %.2f, time in %v",
+					dbData.Name,
+					shard.Id,
+					it.replicaId,
+					ir,
+					time.Since(t0),
+				)
 			}
-			hlog.Printf(
-				"info",
-				"db %s, replica key-stats refresh rep %d:%d, chg-rate %.2f, time in %v",
-				tm.data.Name,
-				shard.Id,
-				it.replicaId,
-				ir,
-				time.Since(t0),
-			)
 		}
+
+		it.localStatus.mu.Lock()
+		it.localStatus.storageUsed.mapVersion = shard.Version
+		it.localStatus.storageUsed.updated = tn
+		if updateStats {
+			it.localStatus.storageUsed.value = rs[0] / (1 << 20)
+			it.localStatus.storageUsed.countUpdated = tn
+			if hasNewCount {
+				it.localStatus.storageUsed.count = newCount
+			}
+			it.localStatus.storageUsed.keyStats = newKeyStats
+		}
+		it.localStatus.mu.Unlock()
 
 		it.localStatus.kvWriteKeys.Store(0)
 		it.localStatus.kvWriteSize.Store(0)

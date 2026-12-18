@@ -136,14 +136,10 @@ func (w *auditLogWriter) open() (*os.File, error) {
 	}
 
 	fp, err := os.OpenFile(w.dir+"/audit-log.log",
-		os.O_RDWR|os.O_CREATE, 0644)
-	// os.O_RDWR|os.O_CREATE|os.O_APPEND, 0644)
+		os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0644)
 	if err != nil {
 		return nil, err
 	}
-
-	fp.Seek(0, 0)
-	fp.Truncate(0)
 
 	return fp, nil
 }

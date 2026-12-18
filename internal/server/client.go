@@ -16,13 +16,18 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/encoding/gzip"
 
 	"github.com/lynkdb/kvgo/v2/pkg/kvapi"
@@ -64,7 +69,7 @@ func (it *ConfigTransferSource) newClient() (*internalClientConn, error) {
 	dbConn, ok := clientConns[ak]
 	if !ok {
 
-		conn, err := rpcClientConnect(it.Addr, it.AccessKey, false)
+		conn, err := rpcClientConnect(it.Addr, it.AccessKey, it.TLS, false)
 		if err != nil {
 			return nil, err
 		}
@@ -147,6 +152,7 @@ func (it *internalClientConn) innerRange(req *kvapi.RangeRequest) *kvapi.ResultS
 
 func rpcClientConnect(addr string,
 	key *inauth.AccessKey,
+	tlsCfg *ConfigTransferTLS,
 	forceNew bool) (*grpc.ClientConn, error) {
 
 	if key == nil {
@@ -175,7 +181,33 @@ func rpcClientConnect(addr string,
 		grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(grpcMsgByteMax * 2)),
 	}
 
-	dialOptions = append(dialOptions, grpc.WithInsecure())
+	if tlsCfg != nil && (tlsCfg.Enable || tlsCfg.CAFile != "" || tlsCfg.CAData != "" ||
+		tlsCfg.ServerName != "" || tlsCfg.InsecureSkipVerify) {
+		tc := &tls.Config{
+			ServerName:         tlsCfg.ServerName,
+			InsecureSkipVerify: tlsCfg.InsecureSkipVerify,
+		}
+		var caPem []byte
+		if tlsCfg.CAData != "" {
+			caPem = []byte(tlsCfg.CAData)
+		} else if tlsCfg.CAFile != "" {
+			bs, err := os.ReadFile(tlsCfg.CAFile)
+			if err != nil {
+				return nil, err
+			}
+			caPem = bs
+		}
+		if len(caPem) > 0 {
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(caPem) {
+				return nil, errors.New("failed to append CA certificate")
+			}
+			tc.RootCAs = pool
+		}
+		dialOptions = append(dialOptions, grpc.WithTransportCredentials(credentials.NewTLS(tc)))
+	} else {
+		dialOptions = append(dialOptions, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	}
 
 	c, err := grpc.Dial(addr, dialOptions...)
 	if err != nil {

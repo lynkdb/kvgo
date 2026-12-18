@@ -94,6 +94,7 @@ type ConfigServer struct {
 	AccessKey   *inauth.AccessKey     `toml:"access_key"              json:"access_key"`
 	AuthTLSCert *ConfigTLSCertificate `toml:"auth_tls_cert,omitempty" json:"auth_tls_cert,omitempty"`
 
+	HttpBind string `toml:"http_bind,omitempty" json:"http_bind,omitempty"`
 	HttpPort uint16 `toml:"http_port,omitempty" json:"http_port,omitempty"`
 
 	RuntimeMode string `toml:"runtime_mode,omitempty" json:"runtime_mode,omitempty"`
@@ -118,11 +119,20 @@ type ConfigFeature struct {
 	Compression      string `toml:"compression"        json:"compression"`
 }
 
+type ConfigTransferTLS struct {
+	Enable             bool   `toml:"enable,omitempty"               json:"enable,omitempty"`
+	CAFile             string `toml:"ca_file,omitempty"              json:"ca_file,omitempty"`
+	CAData             string `toml:"ca_data,omitempty"              json:"ca_data,omitempty"`
+	ServerName         string `toml:"server_name,omitempty"          json:"server_name,omitempty"`
+	InsecureSkipVerify bool   `toml:"insecure_skip_verify,omitempty" json:"insecure_skip_verify,omitempty"`
+}
+
 type ConfigTransferSource struct {
 	Addr      string               `toml:"addr"              json:"addr"`
 	Database  string               `toml:"database"          json:"database"`
 	AccessKey *inauth.AccessKey    `toml:"access_key"        json:"access_key"`
 	Options   *kvapi.ClientOptions `toml:"options,omitempty" json:"options,omitempty"`
+	TLS       *ConfigTransferTLS   `toml:"tls,omitempty"     json:"tls,omitempty"`
 }
 
 type ConfigTransferJob struct {

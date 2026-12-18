@@ -52,7 +52,7 @@ func Test_AdminAPI(t *testing.T) {
 			rs.Status.Code != lynkapi.StatusCode_Conflict {
 			t.Fatal(rs.Status.Err())
 		} else if rs.Status.OK() {
-			t.Logf("database create ok, meta %v", *rs.Data)
+			t.Logf("database create ok, meta %v", rs.Data)
 		}
 
 		req = lynkapi.NewRequest("AdminService", "DatabaseList", &kvapi.DatabaseListRequest{})
@@ -81,7 +81,7 @@ func Test_AdminAPI(t *testing.T) {
 		if rs := sess.ac.Exec(req); !rs.Status.OK() {
 			t.Fatal(rs.Status.Err())
 		} else {
-			t.Logf("database alter ok : %v", *rs.Data)
+			t.Logf("database alter ok : %v", rs.Data)
 		}
 
 		req = lynkapi.NewRequest("AdminService", "DatabaseList", &kvapi.DatabaseListRequest{})

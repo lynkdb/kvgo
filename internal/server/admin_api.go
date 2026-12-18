@@ -385,6 +385,57 @@ type JobItem struct {
 	Offset *JobTransferInOffset `json:"offset"`
 }
 
+func redactTransferJob(src *ConfigTransferJob) *ConfigTransferJob {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.Source.AccessKey != nil {
+		ak := &inauth.AccessKey{
+			Id:          src.Source.AccessKey.Id,
+			Secret:      "***",
+			User:        src.Source.AccessKey.User,
+			Type:        src.Source.AccessKey.Type,
+			State:       src.Source.AccessKey.State,
+			Roles:       append([]string(nil), src.Source.AccessKey.Roles...),
+			Scopes:      append([]string(nil), src.Source.AccessKey.Scopes...),
+			Description: src.Source.AccessKey.Description,
+		}
+		cp.Source.AccessKey = ak
+	}
+	return &cp
+}
+
+func redactConfig(src Config) Config {
+	cp := src
+	if src.Server.AccessKey != nil {
+		cp.Server.AccessKey = &inauth.AccessKey{
+			Id:          src.Server.AccessKey.Id,
+			Secret:      "***",
+			User:        src.Server.AccessKey.User,
+			Type:        src.Server.AccessKey.Type,
+			State:       src.Server.AccessKey.State,
+			Roles:       append([]string(nil), src.Server.AccessKey.Roles...),
+			Scopes:      append([]string(nil), src.Server.AccessKey.Scopes...),
+			Description: src.Server.AccessKey.Description,
+		}
+	}
+	if src.Server.AuthTLSCert != nil {
+		tc := *src.Server.AuthTLSCert
+		if tc.ServerKeyData != "" {
+			tc.ServerKeyData = "***"
+		}
+		cp.Server.AuthTLSCert = &tc
+	}
+	if len(src.TransferJobs) > 0 {
+		cp.TransferJobs = make([]*ConfigTransferJob, 0, len(src.TransferJobs))
+		for _, job := range src.TransferJobs {
+			cp.TransferJobs = append(cp.TransferJobs, redactTransferJob(job))
+		}
+	}
+	return cp
+}
+
 func (it *AdminService) JobList(
 	ctx lynkapi.Context,
 	req *JobListRequest,
@@ -393,9 +444,14 @@ func (it *AdminService) JobList(
 	rs := &JobListResponse{}
 
 	it.dbServer.transferMgr.iter(func(jobEntry *transferJobEntry) {
+		var offsetCopy *JobTransferInOffset
+		if jobEntry.inOffset != nil {
+			o := *jobEntry.inOffset
+			offsetCopy = &o
+		}
 		rs.Items = append(rs.Items, &JobItem{
-			Job:    jobEntry.job,
-			Offset: jobEntry.inOffset,
+			Job:    redactTransferJob(jobEntry.job),
+			Offset: offsetCopy,
 		})
 	})
 
@@ -428,6 +484,9 @@ func (it *AdminService) JobUpdate(
 	req *JobUpdateTransferRequest,
 ) (*ConfigTransferJob, error) {
 
+	it.mu.Lock()
+	defer it.mu.Unlock()
+
 	jobEntry := it.dbServer.transferMgr.jobEntry(req.UniId)
 	if jobEntry == nil || jobEntry.job == nil {
 		return nil, lynkapi.NewNotFoundError(fmt.Sprintf("job (%s) not found", req.UniId))
@@ -439,7 +498,7 @@ func (it *AdminService) JobUpdate(
 		it.dbServer.ConfigFlush()
 	}
 
-	return jobEntry.job, nil
+	return redactTransferJob(jobEntry.job), nil
 }
 
 func (it *AdminService) DatabaseList(
@@ -450,8 +509,9 @@ func (it *AdminService) DatabaseList(
 	rs := &kvapi.DatabaseListResponse{}
 
 	it.dbServer.dbMapMgr.iter(func(tbl *dbMap) {
-		if tbl.data != nil { //&& tbl.data.Name != sysDatabaseName {
-			rs.Items = append(rs.Items, tbl.data)
+		_, data := tbl.snapshotDatabase()
+		if data != nil { //&& data.Name != sysDatabaseName {
+			rs.Items = append(rs.Items, data)
 		}
 	})
 
@@ -480,20 +540,28 @@ func (it *AdminService) DatabaseInfo(
 	}
 
 	tmap := it.dbServer.dbMapMgr.getByName(req.Name)
-	if tmap == nil || tmap.meta == nil || tmap.data == nil {
+	if tmap == nil {
+		return nil, lynkapi.NewNotFoundError("database not found")
+	}
+	meta, data := tmap.snapshotDatabase()
+	if meta == nil || data == nil {
 		return nil, lynkapi.NewNotFoundError("database not found")
 	}
 
 	var (
-		kss = []*kvapi.DatabaseMapStatus_KeyStat{}
-		idx = map[string]*kvapi.DatabaseMapStatus_KeyStat{}
+		kss         = []*kvapi.DatabaseMapStatus_KeyStat{}
+		idx         = map[string]*kvapi.DatabaseMapStatus_KeyStat{}
+		statusCopy  = &kvapi.DatabaseMapStatus{Replicas: map[uint64]*kvapi.DatabaseMapStatus_Replica{}}
+		incrOffsets []*kvapi.DatabaseMapStatus_IncrOffset
 	)
-	for _, rep := range tmap.status.Replicas {
+	tmap.stmut.RLock()
+	for repId, rep := range tmap.status.Replicas {
+		statusCopy.Replicas[repId] = cloneReplicaStatus(rep)
 		for _, ks := range rep.KeyStats {
 			pks, ok := idx[string(ks.Key)]
 			if !ok {
 				pks = &kvapi.DatabaseMapStatus_KeyStat{
-					Key: ks.Key,
+					Key: bytesClone(ks.Key),
 				}
 				idx[string(ks.Key)] = pks
 				kss = append(kss, pks)
@@ -502,14 +570,24 @@ func (it *AdminService) DatabaseInfo(
 			pks.SizeMb += ks.SizeMb
 		}
 	}
+	tmap.stmut.RUnlock()
+
+	if tmap.incrMgr != nil {
+		tmap.incrMgr.mu.RLock()
+		incrOffsets = append([]*kvapi.DatabaseMapStatus_IncrOffset(nil), tmap.incrMgr.Items...)
+		tmap.incrMgr.mu.RUnlock()
+	}
+
 	sort.Slice(kss, func(i, j int) bool {
 		return bytes.Compare(kss[i].Key, kss[j].Key) < 0
 	})
 
+	_, mapData := tmap.snapshotMap()
+
 	return &DatabaseInfo{
-		Map:         tmap.mapData,
-		Status:      &tmap.status,
-		IncrOffsets: tmap.incrMgr.Items,
+		Map:         mapData,
+		Status:      statusCopy,
+		IncrOffsets: incrOffsets,
 		KeyStats:    kss,
 	}, nil
 }
@@ -524,6 +602,9 @@ func (it *AdminService) DatabaseCreate(
 		return nil, lynkapi.NewClientError("invalid database name (" + req.Name + ")")
 	}
 
+	it.mu.Lock()
+	defer it.mu.Unlock()
+
 	if tbl := it.dbServer.dbMapMgr.getByName(req.Name); tbl != nil {
 		return nil, lynkapi.NewConflictError("database already exist " + req.Name)
 	}
@@ -537,7 +618,7 @@ func (it *AdminService) DatabaseCreate(
 
 	tbl.Id = randHexString(8)
 
-	wr := kvapi.NewWriteRequest(nsSysDatabaseSpec(tbl.Id), tbl)
+	wr := kvapi.NewWriteRequest(nsSysDatabaseSpec(tbl.Id), &tbl)
 	wr.Database = sysDatabaseName
 	wr.CreateOnly = true
 	wr.Attrs |= kvapi.Write_Attrs_Sync
@@ -563,16 +644,20 @@ func (it *AdminService) DatabaseCreate(
 		it.dbServer._jobDatabaseMapSetup(tm)
 	}
 
-	hlog.Printf("info", "database create : %v", tbl)
+	hlog.Printf("info", "database create : %s", string(jsonEncode(&tbl)))
 
 	return &tbl, nil
 }
 
-func (it *AdminService) databaseUpdate(ctx lynkapi.Context, tmap *dbMap) error {
+func (it *AdminService) databaseUpdate(
+	ctx lynkapi.Context,
+	prevVersion uint64,
+	nextData *kvapi.Database,
+) error {
 
-	wr := kvapi.NewWriteRequest(nsSysDatabaseSpec(tmap.data.Id), jsonEncode(tmap.data))
+	wr := kvapi.NewWriteRequest(nsSysDatabaseSpec(nextData.Id), jsonEncode(nextData))
 	wr.Database = sysDatabaseName
-	wr.PrevVersion = tmap.meta.Version
+	wr.PrevVersion = prevVersion
 	wr.Attrs |= kvapi.Write_Attrs_Sync
 
 	rsDatabase, err := it.dbServer.api.Write(ctx, wr)
@@ -584,7 +669,7 @@ func (it *AdminService) databaseUpdate(ctx lynkapi.Context, tmap *dbMap) error {
 		return lynkapi.NewInternalServerError(rsDatabase.Error().Error())
 	}
 
-	it.dbServer.dbMapMgr.syncDatabase(rsDatabase.Meta(), tmap.data)
+	it.dbServer.dbMapMgr.syncDatabase(rsDatabase.Meta(), nextData)
 
 	return nil
 }
@@ -599,29 +684,41 @@ func (it *AdminService) DatabaseUpdate(
 		return nil, lynkapi.NewClientError("invalid database name (" + req.Name + ")")
 	}
 
+	it.mu.Lock()
+	defer it.mu.Unlock()
+
 	tmap := it.dbServer.dbMapMgr.getByName(req.Name)
-	if tmap == nil || tmap.meta == nil || tmap.data == nil {
+	if tmap == nil {
+		return nil, lynkapi.NewNotFoundError("database not found")
+	}
+	meta, data := tmap.snapshotDatabase()
+	if meta == nil || data == nil {
 		return nil, lynkapi.NewNotFoundError("database not found")
 	}
 
+	var nextData kvapi.Database
+	if err := objectClone(data, &nextData); err != nil {
+		return nil, lynkapi.NewInternalServerError(err.Error())
+	}
+
 	req.Desc = strings.TrimSpace(req.Desc)
-	chg, err := ctx.RequestSpec().DataMerge(tmap.data, req, lynkapi.DataMerge_Update)
+	chg, err := ctx.RequestSpec().DataMerge(&nextData, req, lynkapi.DataMerge_Update)
 	if err != nil {
 		return nil, lynkapi.NewClientError(err.Error())
 	}
 
 	if chg {
-		if err := it.databaseUpdate(ctx, tmap); err != nil {
+		if err := it.databaseUpdate(ctx, meta.Version, &nextData); err != nil {
 			return nil, err
 		}
 
 		it.dbServer.auditLogger.Put("admin-api", "database %s, replica-num %d, updated",
-			tmap.data.Name, tmap.data.ReplicaNum)
+			nextData.Name, nextData.ReplicaNum)
 	}
 
-	hlog.Printf("info", "database update : %v", tmap.data)
+	hlog.Printf("info", "database update : %s", string(jsonEncode(&nextData)))
 
-	return tmap.data, nil
+	return &nextData, nil
 }
 
 type DatabaseKeyStatAddRequest struct {
@@ -645,37 +742,49 @@ func (it *AdminService) DatabaseKeyStatAdd(
 		return nil, lynkapi.NewClientError("The length of the key must be less than 100")
 	}
 
+	it.mu.Lock()
+	defer it.mu.Unlock()
+
 	tmap := it.dbServer.dbMapMgr.getByName(req.Database)
-	if tmap == nil || tmap.meta == nil || tmap.data == nil {
+	if tmap == nil {
+		return nil, lynkapi.NewNotFoundError("database not found")
+	}
+	meta, data := tmap.snapshotDatabase()
+	if meta == nil || data == nil {
 		return nil, lynkapi.NewNotFoundError("database not found")
 	}
 
+	var nextData kvapi.Database
+	if err := objectClone(data, &nextData); err != nil {
+		return nil, lynkapi.NewInternalServerError(err.Error())
+	}
+
 	hit := false
-	for _, k := range tmap.data.KeyStats {
+	for _, k := range nextData.KeyStats {
 		if bytes.Compare(k.Key, []byte(req.Key)) == 0 {
 			hit = true
 			break
 		}
 	}
 	if !hit {
-		tmap.data.KeyStats = append(tmap.data.KeyStats, &kvapi.Database_KeyStat{
+		nextData.KeyStats = append(nextData.KeyStats, &kvapi.Database_KeyStat{
 			Key: []byte(req.Key),
 		})
-		sort.Slice(tmap.data.KeyStats, func(i, j int) bool {
-			return bytes.Compare(tmap.data.KeyStats[i].Key, tmap.data.KeyStats[j].Key) < 0
+		sort.Slice(nextData.KeyStats, func(i, j int) bool {
+			return bytes.Compare(nextData.KeyStats[i].Key, nextData.KeyStats[j].Key) < 0
 		})
 
-		if err := it.databaseUpdate(ctx, tmap); err != nil {
+		if err := it.databaseUpdate(ctx, meta.Version, &nextData); err != nil {
 			return nil, err
 		}
 
 		it.dbServer.auditLogger.Put("admin-api", "database %s, key-stat %s, updated",
-			tmap.data.Name, string(req.Key))
+			nextData.Name, string(req.Key))
 	}
 
-	hlog.Printf("info", "database update : %v", tmap.data)
+	hlog.Printf("info", "database update : %s", string(jsonEncode(&nextData)))
 
-	return tmap.data, nil
+	return &nextData, nil
 }
 
 type DatabaseKeyStatDelRequest struct {
@@ -697,31 +806,43 @@ func (it *AdminService) DatabaseKeyStatDel(
 		return nil, lynkapi.NewClientError("key not found")
 	}
 
+	it.mu.Lock()
+	defer it.mu.Unlock()
+
 	tmap := it.dbServer.dbMapMgr.getByName(req.Database)
-	if tmap == nil || tmap.meta == nil || tmap.data == nil {
+	if tmap == nil {
+		return nil, lynkapi.NewNotFoundError("database not found")
+	}
+	meta, data := tmap.snapshotDatabase()
+	if meta == nil || data == nil {
 		return nil, lynkapi.NewNotFoundError("database not found")
 	}
 
+	var nextData kvapi.Database
+	if err := objectClone(data, &nextData); err != nil {
+		return nil, lynkapi.NewInternalServerError(err.Error())
+	}
+
 	hit := false
-	for i, k := range tmap.data.KeyStats {
+	for i, k := range nextData.KeyStats {
 		if bytes.Compare(k.Key, []byte(req.Key)) == 0 {
-			tmap.data.KeyStats = append(tmap.data.KeyStats[:i], tmap.data.KeyStats[i+1:]...)
+			nextData.KeyStats = append(nextData.KeyStats[:i], nextData.KeyStats[i+1:]...)
 			hit = true
 			break
 		}
 	}
 	if hit {
-		if err := it.databaseUpdate(ctx, tmap); err != nil {
+		if err := it.databaseUpdate(ctx, meta.Version, &nextData); err != nil {
 			return nil, err
 		}
 
 		it.dbServer.auditLogger.Put("admin-api", "database %s, key-stat %s, deleted",
-			tmap.data.Name, string(req.Key))
+			nextData.Name, string(req.Key))
 	}
 
-	hlog.Printf("info", "database update : %v", tmap.data)
+	hlog.Printf("info", "database update : %s", string(jsonEncode(&nextData)))
 
-	return tmap.data, nil
+	return &nextData, nil
 }
 
 type SysInfoRequest struct{}
@@ -737,9 +858,9 @@ func (it *AdminService) SysInfo(
 	req *SysInfoRequest,
 ) (*SysInfoResponse, error) {
 	return &SysInfoResponse{
-		Config:      it.dbServer.cfg,
+		Config:      redactConfig(it.dbServer.cfg),
 		Status:      it.dbServer.status,
-		StoreStatus: it.dbServer.storeMgr.status,
+		StoreStatus: it.dbServer.storeMgr.snapshotStatus(),
 	}, nil
 }
 
@@ -754,12 +875,13 @@ func (it *AdminService) StoreInfo(
 	req *StoreInfoRequest,
 ) (*StoreInfoResponse, error) {
 
-	sort.Slice(it.dbServer.storeMgr.status.Items, func(i, j int) bool {
-		return it.dbServer.storeMgr.status.Items[i].CapacityFree > it.dbServer.storeMgr.status.Items[j].CapacityFree
+	items := it.dbServer.storeMgr.snapshotStatusItems()
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].CapacityFree > items[j].CapacityFree
 	})
 
 	return &StoreInfoResponse{
-		Items: it.dbServer.storeMgr.status.Items,
+		Items: items,
 	}, nil
 }
 

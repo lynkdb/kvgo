@@ -21,7 +21,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	_ "net/http/pprof"
+	"net/http/pprof"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -243,18 +243,37 @@ func dbServerSetup(cfgFile string, cfg Config) (*dbServer, error) {
 		if srv.cfg.Server.HttpPort > 0 &&
 			(srv.cfg.Server.PprofEnable || srv.cfg.Server.MetricsEnable) {
 
+			mux := http.NewServeMux()
 			if srv.cfg.Server.MetricsEnable {
-				http.HandleFunc("/metrics", inmetrics.HttpHandler)
+				mux.HandleFunc("/metrics", inmetrics.HttpHandler)
+			}
+			if srv.cfg.Server.PprofEnable {
+				mux.HandleFunc("/debug/pprof/", pprof.Index)
+				mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+				mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+				mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+				mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 			}
 
-			ln, err := net.Listen("tcp", fmt.Sprintf(":%d", srv.cfg.Server.HttpPort))
+			httpBind := srv.cfg.Server.HttpBind
+			if httpBind == "" && srv.cfg.Server.PprofEnable {
+				httpBind = "127.0.0.1"
+			}
+			httpAddr := fmt.Sprintf("%s:%d", httpBind, srv.cfg.Server.HttpPort)
+			ln, err := net.Listen("tcp", httpAddr)
 			if err != nil {
 				return nil, err
 			}
-			go http.Serve(ln, nil)
+			srv.httpServer = &http.Server{
+				Handler: mux,
+			}
+			go func() {
+				if err := srv.httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					hlog.Printf("warn", "%s http serve err %s", AppName, err.Error())
+				}
+			}()
 
-			hlog.Printf("info", "%s http listen :%d ok",
-				AppName, srv.cfg.Server.HttpPort)
+			hlog.Printf("info", "%s http listen %s ok", AppName, httpAddr)
 		}
 	}
 
@@ -427,9 +446,11 @@ func (it *dbServer) netSetup() error {
 		grpc.StreamInterceptor(grpcRecoveryStreamInterceptor),
 	}
 
-	if it.cfg.Server.AuthTLSCert != nil &&
-		it.cfg.Server.AuthTLSCert.ServerCertData != "" &&
-		it.cfg.Server.AuthTLSCert.ServerKeyData != "" {
+	if it.cfg.Server.AuthTLSCert != nil {
+		if it.cfg.Server.AuthTLSCert.ServerCertData == "" ||
+			it.cfg.Server.AuthTLSCert.ServerKeyData == "" {
+			return errors.New("auth_tls_cert configured but cert or key data is empty")
+		}
 
 		serverCfg.TLSCert = &lynkapi.TLSCertConfig{
 			KeyFile:  it.cfg.Server.AuthTLSCert.ServerKeyFile,

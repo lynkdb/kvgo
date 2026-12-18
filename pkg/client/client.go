@@ -16,15 +16,20 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lynkdb/lynkapi/go/lynkapi"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/lynkdb/kvgo/v2/pkg/kvapi"
 )
@@ -33,23 +38,35 @@ const (
 	grpcMsgByteMax = 12 << 20
 )
 
+type pooledRpcConn struct {
+	conn *grpc.ClientConn
+	refs int
+}
+
 var (
-	rpcClientConns = map[string]*grpc.ClientConn{}
+	rpcClientConns = map[string]*pooledRpcConn{}
 	rpcClientMu    sync.Mutex
 
 	dbMut sync.Mutex
-	// map : address + key.id + [database] -> client
-	dbConns = map[string]*clientConn{}
 
 	// map : address + key.id -> client
 	admConns = map[string]*adminClientConn{}
 )
+
+type TLSConfig struct {
+	Enable             bool   `toml:"enable,omitempty"               json:"enable,omitempty"`
+	CAFile             string `toml:"ca_file,omitempty"              json:"ca_file,omitempty"`
+	CAData             string `toml:"ca_data,omitempty"              json:"ca_data,omitempty"`
+	ServerName         string `toml:"server_name,omitempty"          json:"server_name,omitempty"`
+	InsecureSkipVerify bool   `toml:"insecure_skip_verify,omitempty" json:"insecure_skip_verify,omitempty"`
+}
 
 type Config struct {
 	Addr      string               `toml:"addr"               json:"addr"`
 	Database  string               `toml:"database,omitempty" json:"database,omitempty"`
 	AccessKey *inauth.AccessKey    `toml:"access_key"         json:"access_key"`
 	Options   *kvapi.ClientOptions `toml:"options,omitempty"  json:"options,omitempty"`
+	TLS       *TLSConfig           `toml:"tls,omitempty"      json:"tls,omitempty"`
 }
 
 type clientConn struct {
@@ -58,6 +75,7 @@ type clientConn struct {
 	rpcConn  *grpc.ClientConn
 	database string
 	kvClient kvapi.KvgoClient
+	closed   atomic.Bool
 	err      error
 }
 
@@ -74,37 +92,26 @@ func (it *Config) NewClient() (kvapi.Client, error) {
 		return nil, errors.New("access key not setup")
 	}
 
-	ak := fmt.Sprintf("%s.%s", it.Addr, it.AccessKey.Id)
+	ck := rpcConnKey(it.Addr, it.AccessKey.Id, it.TLS)
 
-	dbMut.Lock()
-	defer dbMut.Unlock()
-
-	if dbConns == nil {
-		dbConns = map[string]*clientConn{}
+	conn, err := rpcClientConnect(it.Addr, it.AccessKey, it.TLS, false)
+	if err != nil {
+		return nil, err
 	}
 
-	dbConn, ok := dbConns[ak]
-	if !ok {
-
-		conn, err := rpcClientConnect(it.Addr, it.AccessKey, false)
-		if err != nil {
-			return nil, err
-		}
-
-		if it.Options == nil {
-			it.Options = kvapi.DefaultClientOptions()
-		}
-
-		dbConn = &clientConn{
-			_ak:      ak,
-			cfg:      it,
-			rpcConn:  conn,
-			kvClient: kvapi.NewKvgoClient(conn),
-		}
-		dbConns[ak] = dbConn
+	if it.Options == nil {
+		it.Options = kvapi.DefaultClientOptions()
 	}
 
-	return dbConn.setDatabase(it.Database), nil
+	dbConn := &clientConn{
+		_ak:      ck,
+		cfg:      it,
+		database: it.Database,
+		rpcConn:  conn,
+		kvClient: kvapi.NewKvgoClient(conn),
+	}
+
+	return dbConn, nil
 }
 
 func (it *Config) NewAdminClient() (lynkapi.Client, error) {
@@ -253,29 +260,28 @@ func (it *clientConn) Batch(req *kvapi.BatchRequest) *kvapi.BatchResponse {
 	return rs
 }
 
-func (it *clientConn) setDatabase(name string) kvapi.Client {
+func (it *clientConn) SetDatabase(name string) kvapi.Client {
 	if name == "" || name == it.database {
 		return it
 	}
-	dbConn, ok := dbConns[it._ak+":"+name]
-	if ok {
-		return dbConn
+	conn, err := rpcClientConnect(it.cfg.Addr, it.cfg.AccessKey, it.cfg.TLS, false)
+	if err != nil {
+		// Fallback to retaining current connection reference without incrementing pool refs.
+		return &clientConn{
+			_ak:      "",
+			database: name,
+			cfg:      it.cfg,
+			rpcConn:  it.rpcConn,
+			kvClient: it.kvClient,
+		}
 	}
-	dbConn = &clientConn{
+	return &clientConn{
 		_ak:      it._ak,
 		database: name,
 		cfg:      it.cfg,
-		rpcConn:  it.rpcConn,
-		kvClient: it.kvClient,
+		rpcConn:  conn,
+		kvClient: kvapi.NewKvgoClient(conn),
 	}
-	dbConns[it._ak+":"+name] = dbConn
-	return dbConn
-}
-
-func (it *clientConn) SetDatabase(name string) kvapi.Client {
-	dbMut.Lock()
-	defer dbMut.Unlock()
-	return it.setDatabase(name)
 }
 
 func (it *clientConn) NewReader(key []byte, keys ...[]byte) kvapi.ClientReader {
@@ -315,10 +321,13 @@ func (it *clientConn) Flush() error {
 }
 
 func (it *clientConn) Close() error {
-	if it.rpcConn != nil {
-		return it.rpcConn.Close()
+	if !it.closed.CompareAndSwap(false, true) {
+		return nil
 	}
-	return nil
+	if it.rpcConn == nil || it._ak == "" {
+		return nil
+	}
+	return rpcClientRelease(it._ak, it.rpcConn)
 }
 
 type clientReader struct {
@@ -430,26 +439,37 @@ func (it *clientDeleter) Exec() *kvapi.ResultSet {
 	return it.cc.Delete(it.req)
 }
 
+func rpcConnKey(addr, keyId string, tlsCfg *TLSConfig) string {
+	if tlsCfg != nil && (tlsCfg.Enable || tlsCfg.CAFile != "" || tlsCfg.CAData != "" ||
+		tlsCfg.ServerName != "" || tlsCfg.InsecureSkipVerify) {
+		return fmt.Sprintf("%s.%s.tls.%s.%v", addr, keyId, tlsCfg.ServerName, tlsCfg.InsecureSkipVerify)
+	}
+	return fmt.Sprintf("%s.%s", addr, keyId)
+}
+
 func rpcClientConnect(addr string,
 	key *inauth.AccessKey,
+	tlsCfg *TLSConfig,
 	forceNew bool) (*grpc.ClientConn, error) {
 
 	if key == nil {
 		return nil, errors.New("not auth key setup")
 	}
 
-	ck := fmt.Sprintf("%s.%s", addr, key.Id)
+	ck := rpcConnKey(addr, key.Id, tlsCfg)
 
 	rpcClientMu.Lock()
 	defer rpcClientMu.Unlock()
 
-	if c, ok := rpcClientConns[ck]; ok {
+	if entry, ok := rpcClientConns[ck]; ok {
 		if forceNew {
-			c.Close()
-			c = nil
 			delete(rpcClientConns, ck)
+			if entry.refs <= 0 {
+				entry.conn.Close()
+			}
 		} else {
-			return c, nil
+			entry.refs += 1
+			return entry.conn, nil
 		}
 	}
 
@@ -460,18 +480,84 @@ func rpcClientConnect(addr string,
 		grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(grpcMsgByteMax * 2)),
 	}
 
-	dialOptions = append(dialOptions, grpc.WithInsecure())
+	if tlsCfg != nil && (tlsCfg.Enable || tlsCfg.CAFile != "" || tlsCfg.CAData != "" ||
+		tlsCfg.ServerName != "" || tlsCfg.InsecureSkipVerify) {
+		tc := &tls.Config{
+			ServerName:         tlsCfg.ServerName,
+			InsecureSkipVerify: tlsCfg.InsecureSkipVerify,
+		}
+		var caPem []byte
+		if tlsCfg.CAData != "" {
+			caPem = []byte(tlsCfg.CAData)
+		} else if tlsCfg.CAFile != "" {
+			bs, err := os.ReadFile(tlsCfg.CAFile)
+			if err != nil {
+				return nil, err
+			}
+			caPem = bs
+		}
+		if len(caPem) > 0 {
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(caPem) {
+				return nil, errors.New("failed to append CA certificate")
+			}
+			tc.RootCAs = pool
+		}
+		dialOptions = append(dialOptions, grpc.WithTransportCredentials(credentials.NewTLS(tc)))
+	} else {
+		dialOptions = append(dialOptions, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	}
 
 	c, err := grpc.Dial(addr, dialOptions...)
 	if err != nil {
 		return nil, err
 	}
 
-	rpcClientConns[ck] = c
+	rpcClientConns[ck] = &pooledRpcConn{
+		conn: c,
+		refs: 1,
+	}
 
 	return c, nil
 }
 
+func rpcClientRelease(ck string, conn *grpc.ClientConn) error {
+	rpcClientMu.Lock()
+	entry, ok := rpcClientConns[ck]
+	if !ok || entry.conn != conn {
+		rpcClientMu.Unlock()
+		return nil
+	}
+	entry.refs -= 1
+	if entry.refs > 0 {
+		rpcClientMu.Unlock()
+		return nil
+	}
+	delete(rpcClientConns, ck)
+	rpcClientMu.Unlock()
+	return conn.Close()
+}
+
+type safePerRPCCredentials struct {
+	mu   sync.Mutex
+	base credentials.PerRPCCredentials
+}
+
+func (it *safePerRPCCredentials) GetRequestMetadata(
+	ctx context.Context,
+	uri ...string,
+) (map[string]string, error) {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	return it.base.GetRequestMetadata(ctx, uri...)
+}
+
+func (it *safePerRPCCredentials) RequireTransportSecurity() bool {
+	return it.base.RequireTransportSecurity()
+}
+
 func newAppCredential(key *inauth.AccessKey) credentials.PerRPCCredentials {
-	return inauth.NewGrpcAppCredential(key)
+	return &safePerRPCCredentials{
+		base: inauth.NewGrpcAppCredential(key),
+	}
 }

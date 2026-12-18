@@ -214,6 +214,24 @@ func (it *storeManager) statusIter(fn func(s *kvapi.SysStoreStatus)) int {
 	return len(it.status.Items)
 }
 
+func (it *storeManager) snapshotStatusItems() []*kvapi.SysStoreStatus {
+	it.mu.RLock()
+	defer it.mu.RUnlock()
+	items := make([]*kvapi.SysStoreStatus, len(it.status.Items))
+	copy(items, it.status.Items)
+	return items
+}
+
+func (it *storeManager) snapshotStatus() storeStatusManager {
+	it.mu.RLock()
+	defer it.mu.RUnlock()
+	items := make([]*kvapi.SysStoreStatus, len(it.status.Items))
+	copy(items, it.status.Items)
+	return storeStatusManager{
+		Items: items,
+	}
+}
+
 type storeStats struct {
 	mgr *storeManager
 
