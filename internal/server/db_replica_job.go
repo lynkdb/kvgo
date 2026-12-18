@@ -44,7 +44,62 @@ func (it *dbReplica) _jobCleanTTL() error {
 	}
 	defer iter.Release()
 
-	batch := it.store.NewBatch()
+	type ttlCleanItem struct {
+		ttlKey  []byte
+		logMeta *kvapi.LogMeta
+	}
+
+	const ttlCleanBatchSize = 256
+	candidates := make([]ttlCleanItem, 0, ttlCleanBatchSize)
+
+	flushCandidates := func() error {
+		if len(candidates) == 0 {
+			return nil
+		}
+
+		it.mu.Lock()
+		defer it.mu.Unlock()
+
+		batch := it.store.NewBatch()
+		now := timems()
+
+		for _, c := range candidates {
+			if c.logMeta == nil {
+				batch.Delete(c.ttlKey)
+				continue
+			}
+
+			meta, err := it.getMeta(c.logMeta.Key)
+			if err != nil {
+				return err
+			}
+			if meta != nil && c.logMeta.Version >= meta.Version &&
+				(meta.Expired == 0 || meta.Expired <= now) {
+				batch.Delete(keyEncode(nsKeyMeta, c.logMeta.Key))
+				batch.Delete(keyEncode(nsKeyData, c.logMeta.Key))
+				statsRawKeys += 2
+			}
+			batch.Delete(c.ttlKey)
+		}
+
+		if batch.Len() > 0 {
+			hlog.Printf(
+				"info",
+				"database %s, ttl clean %d, stats %d/%d",
+				it.dbName,
+				batch.Len(),
+				statsKeys,
+				statsRawKeys,
+			)
+			if ss := batch.Apply(nil); !ss.OK() {
+				hlog.Printf("info", "database %s, ttl clean fail %s", it.dbName, ss.Error().Error())
+				return ss.Error()
+			}
+		}
+
+		candidates = candidates[:0]
+		return nil
+	}
 
 	for ok := iter.SeekToFirst(); ok && !it.isClosed(); ok = iter.Next() {
 
@@ -62,60 +117,31 @@ func (it *dbReplica) _jobCleanTTL() error {
 		statsRawKeys += 1
 
 		logMeta, err := kvapi.LogDecode(bytesClone(iter.Value()))
-		if err != nil || len(iter.Key()) < 9 {
-			batch.Delete(bytesClone(iter.Key()))
+		if err != nil || logMeta == nil || len(iter.Key()) < 9 {
+			candidates = append(candidates, ttlCleanItem{
+				ttlKey: bytesClone(iter.Key()),
+			})
 			if err != nil {
 				hlog.Printf("warn", "db ttl decode err %s", err.Error())
 			} else {
 				hlog.Printf("warn", "db ttl invalid key length %d", len(iter.Key()))
 			}
-			continue
+		} else if logMeta.ReplicaId == it.replicaId {
+			candidates = append(candidates, ttlCleanItem{
+				ttlKey:  bytesClone(iter.Key()),
+				logMeta: logMeta,
+			})
 		}
 
-		if logMeta.ReplicaId == it.replicaId {
-			if meta, _ := it.getMeta(logMeta.Key); meta != nil {
-				if logMeta.Version >= meta.Version {
-					batch.Delete(keyEncode(nsKeyMeta, logMeta.Key))
-					batch.Delete(keyEncode(nsKeyData, logMeta.Key))
-					statsRawKeys += 2
-				}
+		if len(candidates) >= ttlCleanBatchSize {
+			if err := flushCandidates(); err != nil {
+				return err
 			}
-		}
-
-		batch.Delete(bytesClone(iter.Key()))
-
-		if batch.Len() >= 10000 {
-
-			hlog.Printf(
-				"info",
-				"database %s, ttl clean %d, stats %d/%d",
-				it.dbName,
-				batch.Len(),
-				statsKeys,
-				statsRawKeys,
-			)
-
-			if ss := batch.Apply(nil); !ss.OK() {
-				hlog.Printf("info", "database %s, ttl clean fail %s", it.dbName, ss.Error().Error())
-				return ss.Error()
-			}
-			batch.Clear()
 		}
 	}
 
-	if batch.Len() > 0 {
-		hlog.Printf(
-			"info",
-			"database %s, ttl clean %d, stats %d/%d",
-			it.dbName,
-			batch.Len(),
-			statsKeys,
-			statsRawKeys,
-		)
-		if ss := batch.Apply(nil); !ss.OK() {
-			hlog.Printf("info", "database %s, ttl clean fail %s", it.dbName, ss.Error().Error())
-			return ss.Error()
-		}
+	if err := flushCandidates(); err != nil {
+		return err
 	}
 
 	return nil
@@ -154,13 +180,14 @@ func (it *dbReplica) _jobCleanLog() error {
 			break
 		}
 
-		if logMeta, err := kvapi.LogDecode(
-			iter.Value(),
-		); err == nil &&
-			logMeta.Created >= retenTime {
-			break
-		} else {
-			retenId = logMeta.Id
+		logMeta, err := kvapi.LogDecode(iter.Value())
+		if err == nil && logMeta != nil {
+			if logMeta.Created >= retenTime {
+				break
+			}
+			if logMeta.Id > retenId {
+				retenId = logMeta.Id
+			}
 		}
 
 		statsKeys += 1
@@ -201,9 +228,6 @@ func (it *dbReplica) _jobCleanLog() error {
 		if err := it.store.ExpCompact(offset, keyLogEncode(retenId, it.replicaId, 0)); err != nil {
 		}
 	}
-
-	it.logMu.Lock()
-	defer it.logMu.Unlock()
 
 	_, err = it.logSync(0, retenId)
 
@@ -325,11 +349,25 @@ func (it *dbReplica) _jobLogPull(
 		fetchNum += int64(len(rs1.Items))
 
 		var (
+			latestLogs  = map[string]*kvapi.LogMeta{}
+			latestOrder = make([]string, 0, len(rs1.Items))
 			logs        = map[string]*kvapi.LogMeta{}
 			dataRequest = &kvapi.ReadRequest{}
 		)
 
 		for _, item := range rs1.Items {
+			k := string(item.Key)
+			prev, ok := latestLogs[k]
+			if !ok {
+				latestOrder = append(latestOrder, k)
+				latestLogs[k] = item
+			} else if item.Version >= prev.Version {
+				latestLogs[k] = item
+			}
+		}
+
+		for _, k := range latestOrder {
+			item := latestLogs[k]
 
 			nsKey := uint8(0)
 			if kvapi.AttrAllow(item.Attrs, kvapi.Write_Attrs_IgnoreMeta) {
@@ -342,10 +380,18 @@ func (it *dbReplica) _jobLogPull(
 			if err != nil {
 				return err
 			}
-			if meta == nil {
-				if kvapi.AttrAllow(item.Attrs, kvapi.Write_Attrs_Delete) {
-					continue
+
+			if kvapi.AttrAllow(item.Attrs, kvapi.Write_Attrs_Delete) {
+				if meta != nil && item.Version > meta.Version {
+					if rs0 := it.deleteSync(item.Key, item.Version, item.Attrs); !rs0.OK() {
+						return rs0.Error()
+					}
+					flushNum += 1
 				}
+				continue
+			}
+
+			if meta == nil {
 				if item.Expired > 0 && item.Expired <= timems() {
 					continue
 				}
@@ -353,7 +399,7 @@ func (it *dbReplica) _jobLogPull(
 				continue
 			}
 
-			logs[string(item.Key)] = item
+			logs[k] = item
 			dataRequest.Keys = append(dataRequest.Keys, item.Key)
 		}
 
@@ -404,7 +450,9 @@ func (it *dbReplica) _jobLogPull(
 	}
 
 	if !logPullState.FullScan {
+		it.localStatus.mu.Lock()
 		sts.mapVersion, sts.value = mapVersion, int64(kReplicaStatus_Ready)
+		it.localStatus.mu.Unlock()
 		// jsonPrint("logpull offset", logPullState)
 		return nil
 	}
@@ -414,11 +462,13 @@ func (it *dbReplica) _jobLogPull(
 	}
 
 	var (
-		keyCutset = append(bytesClone(upperKey), bytes.Repeat([]byte{0xff}, 64)...)
+		keyCutset      = append(bytesClone(upperKey), bytes.Repeat([]byte{0xff}, 64)...)
+		srcStartVer, _ = src.versionSync(0, 0)
 	)
 
 	// full scan
 	for !it.isClosed() {
+		windowLower := bytesClone(logPullState.SrcKeyOffset)
 		//
 		rs2, err := src.logKeyRangeMeta(&kvapi.LogKeyRangeRequest{
 			LowerKey: logPullState.SrcKeyOffset,
@@ -437,12 +487,15 @@ func (it *dbReplica) _jobLogPull(
 
 		var (
 			dataRequest = &kvapi.ReadRequest{}
+			srcKeySet   = make(map[string]struct{}, len(rs2.Items))
 		)
 
 		for _, item := range rs2.Items {
 			if len(item.Key) < 1 {
 				continue
 			}
+
+			srcKeySet[string(item.Key)] = struct{}{}
 
 			meta, err := it.getMeta(item.Key)
 			if err != nil {
@@ -473,6 +526,51 @@ func (it *dbReplica) _jobLogPull(
 				flushNum += 1
 			}
 			dataRequest.Keys = rs3.NextKeys
+		}
+
+		// Clean local keys in the scanned window that were deleted on src.
+		windowUpper := keyCutset
+		if rs2.NextResultSet && len(rs2.Items) > 0 {
+			windowUpper = bytesClone(rs2.Items[len(rs2.Items)-1].Key)
+		}
+		localOffset := windowLower
+		for !it.isClosed() {
+			localRs, err := it.logKeyRangeMeta(&kvapi.LogKeyRangeRequest{
+				LowerKey: localOffset,
+				UpperKey: windowUpper,
+			})
+			if err != nil {
+				return err
+			}
+			for _, litem := range localRs.Items {
+				if len(litem.Key) < 1 {
+					continue
+				}
+				localOffset = litem.Key
+				if _, ok := srcKeySet[string(litem.Key)]; ok {
+					continue
+				}
+				if litem.Meta == nil || (srcStartVer > 0 && litem.Meta.Version > srcStartVer) {
+					continue
+				}
+				srcMeta, err := src.getMeta(litem.Key)
+				if err != nil {
+					return err
+				}
+				if srcMeta == nil {
+					delVer := litem.Meta.Version + 1
+					if srcStartVer >= delVer {
+						delVer = srcStartVer + 1
+					}
+					if rs0 := it.deleteSync(litem.Key, delVer, 0); !rs0.OK() {
+						return rs0.Error()
+					}
+					flushNum += 1
+				}
+			}
+			if !localRs.NextResultSet || len(localRs.Items) == 0 {
+				break
+			}
 		}
 
 		if len(rs2.Items) > 0 {

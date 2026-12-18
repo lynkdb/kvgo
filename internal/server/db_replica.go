@@ -41,14 +41,9 @@ type dbReplica struct {
 
 	store storage.Conn
 
+	alloc *storeStateAllocator
+
 	incrMgr *dbIncrDatabase
-
-	verMu     sync.RWMutex
-	verOffset uint64
-	verCutset uint64
-
-	logMu    sync.RWMutex
-	logState dbReplicaLogState
 
 	taskMut sync.Map
 
@@ -100,10 +95,229 @@ type proposalx struct {
 	expired int64
 }
 
+type storeStateAllocator struct {
+	store storage.Conn
+
+	verMu     sync.Mutex
+	verOffset uint64
+	verCutset uint64
+
+	logMu    sync.Mutex
+	logState dbReplicaLogState
+}
+
 var (
 	dbReplicaMut sync.Mutex
 	dbReplicaSet = map[string]*dbReplica{}
+
+	storeAllocatorMu sync.Mutex
+	storeAllocators  = map[storage.Conn]*storeStateAllocator{}
 )
+
+func getStoreAllocator(store storage.Conn, dbName string) (*storeStateAllocator, error) {
+	storeAllocatorMu.Lock()
+	defer storeAllocatorMu.Unlock()
+
+	if alloc, ok := storeAllocators[store]; ok {
+		return alloc, nil
+	}
+
+	alloc := &storeStateAllocator{
+		store: store,
+	}
+	if err := alloc.init(dbName); err != nil {
+		return nil, err
+	}
+	storeAllocators[store] = alloc
+	return alloc, nil
+}
+
+func releaseStoreAllocator(store storage.Conn, dbName string) {
+	storeAllocatorMu.Lock()
+	alloc, ok := storeAllocators[store]
+	if ok {
+		delete(storeAllocators, store)
+	}
+	storeAllocatorMu.Unlock()
+
+	if alloc != nil {
+		alloc.flushVersion(dbName)
+	}
+}
+
+func (it *storeStateAllocator) init(dbName string) error {
+	var err error
+
+	// load log state
+	if rs := it.store.Get(keySysLogState, nil); rs.NotFound() {
+		//
+	} else if !rs.OK() {
+		return rs.Error()
+	} else if err := jsonDecode(rs.Bytes(), &it.logState); err != nil {
+		return err
+	} else if it.logState.Offset < it.logState.Cutset {
+		it.logState.Offset = it.logState.Cutset
+	}
+	hlog.Printf("info", "database %s, load log-state %s",
+		dbName, string(jsonEncode(it.logState)))
+
+	// load version state
+	if rs := it.store.Get(keySysVerCutset, nil); rs.NotFound() {
+
+	} else if !rs.OK() {
+		return rs.Error()
+	} else {
+		if it.verCutset, err = strconv.ParseUint(string(rs.Bytes()), 10, 64); err != nil {
+			return err
+		} else if it.verOffset < it.verCutset {
+			it.verOffset = it.verCutset
+		}
+	}
+
+	return nil
+}
+
+func (it *storeStateAllocator) versionSync(incr, set uint64, dbName string) (uint64, error) {
+	it.verMu.Lock()
+	defer it.verMu.Unlock()
+
+	if incr == 0 && set == 0 {
+		return it.verOffset, nil
+	}
+
+	var err error
+
+	if it.verCutset <= 100 {
+		if rs := it.store.Get(keySysVerCutset, nil); !rs.OK() {
+			if !rs.NotFound() {
+				return 0, rs.Error()
+			}
+		} else {
+			if it.verCutset, err = strconv.ParseUint(string(rs.Bytes()), 10, 64); err != nil {
+				return 0, err
+			} else if it.verOffset < it.verCutset {
+				it.verOffset = it.verCutset
+			}
+		}
+	}
+
+	if it.verOffset < 100 {
+		it.verOffset = 100
+	}
+
+	if set > 0 && set > it.verOffset {
+		incr += (set - it.verOffset)
+	}
+
+	if incr > 0 {
+		if (it.verOffset + incr) >= it.verCutset {
+			cutset := it.verOffset + incr + 100
+
+			if n := cutset % 100; n > 0 {
+				cutset += n
+			}
+
+			if ss := it.store.Put(keySysVerCutset,
+				[]byte(strconv.FormatUint(cutset, 10)), &storage.WriteOptions{
+					Sync: true,
+				}); !ss.OK() {
+				return 0, ss.Error()
+			}
+
+			hlog.Printf("debug", "database %s, reset version to %d~%d",
+				dbName, it.verOffset+incr, cutset)
+
+			it.verCutset = cutset
+		}
+
+		it.verOffset += incr
+	}
+
+	return it.verOffset, nil
+}
+
+func (it *storeStateAllocator) logSync(incr, reten uint64, dbName string) (uint64, error) {
+	it.logMu.Lock()
+	defer it.logMu.Unlock()
+
+	const logRange uint64 = 10000
+
+	if it.logState.Offset <= logRange {
+		if rs := it.store.Get(keySysLogState, nil); rs.NotFound() {
+			//
+		} else if !rs.OK() {
+			return 0, rs.Error()
+		} else if err := jsonDecode(rs.Bytes(), &it.logState); err != nil {
+			return 0, err
+		} else if it.logState.Offset < it.logState.Cutset {
+			it.logState.Offset = it.logState.Cutset
+		}
+	}
+
+	if it.logState.Offset < logRange {
+		it.logState.Offset = logRange
+	}
+
+	if incr == 0 && reten == 0 {
+		return it.logState.Offset, nil
+	}
+
+	if (it.logState.Offset+incr) >= it.logState.Cutset ||
+		reten > it.logState.RetentionOffset {
+
+		if reten > it.logState.RetentionOffset {
+			it.logState.RetentionOffset = reten
+		}
+
+		logStateNew := it.logState
+		if (it.logState.Offset + incr) >= it.logState.Cutset {
+			logStateNew.Cutset = it.logState.Offset + incr + logRange
+		}
+
+		if ss := it.store.Put(keySysLogState, jsonEncode(&logStateNew), &storage.WriteOptions{
+			Sync: true,
+		}); !ss.OK() {
+			return 0, ss.Error()
+		}
+		it.logState.Cutset = logStateNew.Cutset
+
+		hlog.Printf("debug", "database %s, reset log-id to %d~%d, retention %d",
+			dbName, it.logState.Offset+incr, it.logState.Cutset, it.logState.RetentionOffset)
+	}
+
+	it.logState.Offset += incr
+
+	return it.logState.Offset, nil
+}
+
+func (it *storeStateAllocator) logStateSnapshot() dbReplicaLogState {
+	it.logMu.Lock()
+	defer it.logMu.Unlock()
+	return it.logState
+}
+
+func (it *storeStateAllocator) flushVersion(dbName string) {
+	it.verMu.Lock()
+	defer it.verMu.Unlock()
+
+	if it.verCutset > it.verOffset {
+		it.verCutset = it.verOffset
+
+		if rs := it.store.Put(keySysVerCutset,
+			[]byte(strconv.FormatUint(it.verCutset, 10)), &storage.WriteOptions{
+				Sync: true,
+			}); !rs.OK() {
+			hlog.Printf("info", "db error %s", rs.ErrorMessage())
+		} else {
+			hlog.Printf(
+				"info",
+				"kvgo database %s, flush log-id offset %d",
+				dbName,
+				it.verCutset,
+			)
+		}
+	}
+}
 
 func (it *dbReplicaStatus) pull(id uint64) *dbReplicaStatusItem {
 	it.mu.Lock()
@@ -210,155 +424,20 @@ func NewDatabase(
 }
 
 func (it *dbReplica) init() error {
-
-	var err error
-
-	// load log state
-	if rs := it.store.Get(keySysLogState, nil); rs.NotFound() {
-		//
-	} else if !rs.OK() {
-		return rs.Error()
-	} else if err := jsonDecode(rs.Bytes(), &it.logState); err != nil {
+	alloc, err := getStoreAllocator(it.store, it.dbName)
+	if err != nil {
 		return err
-	} else if it.logState.Offset < it.logState.Cutset {
-		it.logState.Offset = it.logState.Cutset
 	}
-	hlog.Printf("info", "database %s, load log-state %s",
-		it.dbName, string(jsonEncode(it.logState)))
-
-	// load version state
-	if rs := it.store.Get(keySysVerCutset, nil); rs.NotFound() {
-
-	} else if !rs.OK() {
-		return rs.Error()
-	} else {
-		if it.verCutset, err = strconv.ParseUint(string(rs.Bytes()), 10, 64); err != nil {
-			return err
-		} else if it.verOffset < it.verCutset {
-			it.verOffset = it.verCutset
-		}
-	}
-
+	it.alloc = alloc
 	return nil
 }
 
 func (it *dbReplica) versionSync(incr, set uint64) (uint64, error) {
-
-	it.verMu.Lock()
-	defer it.verMu.Unlock()
-
-	if incr == 0 && set == 0 {
-		return it.verOffset, nil
-	}
-
-	var err error
-
-	if it.verCutset <= 100 {
-
-		if rs := it.store.Get(keySysVerCutset, nil); !rs.OK() {
-			if !rs.NotFound() {
-				return 0, rs.Error()
-			}
-		} else {
-			if it.verCutset, err = strconv.ParseUint(string(rs.Bytes()), 10, 64); err != nil {
-				return 0, err
-			} else if it.verOffset < it.verCutset {
-				it.verOffset = it.verCutset
-			}
-		}
-	}
-
-	if it.verOffset < 100 {
-		it.verOffset = 100
-	}
-
-	if set > 0 && set > it.verOffset {
-		incr += (set - it.verOffset)
-	}
-
-	if incr > 0 {
-
-		if (it.verOffset + incr) >= it.verCutset {
-
-			cutset := it.verOffset + incr + 100
-
-			if n := cutset % 100; n > 0 {
-				cutset += n
-			}
-
-			if ss := it.store.Put(keySysVerCutset,
-				[]byte(strconv.FormatUint(cutset, 10)), &storage.WriteOptions{
-					Sync: true,
-				}); !ss.OK() {
-				return 0, ss.Error()
-			}
-
-			hlog.Printf("debug", "database %s, reset version to %d~%d",
-				it.dbName, it.verOffset+incr, cutset)
-
-			it.verCutset = cutset
-		}
-
-		it.verOffset += incr
-	}
-
-	return it.verOffset, nil
+	return it.alloc.versionSync(incr, set, it.dbName)
 }
 
 func (it *dbReplica) logSync(incr, reten uint64) (uint64, error) {
-
-	// it.logMu.Lock()
-	// defer it.logMu.Unlock()
-
-	const logRange uint64 = 10000
-
-	if it.logState.Offset <= logRange {
-
-		if rs := it.store.Get(keySysLogState, nil); rs.NotFound() {
-			//
-		} else if !rs.OK() {
-			return 0, rs.Error()
-		} else if err := jsonDecode(rs.Bytes(), &it.logState); err != nil {
-			return 0, err
-		} else if it.logState.Offset < it.logState.Cutset {
-			it.logState.Offset = it.logState.Cutset
-		}
-	}
-
-	if it.logState.Offset < logRange {
-		it.logState.Offset = logRange
-	}
-
-	if incr == 0 && reten == 0 {
-		return it.logState.Offset, nil
-	}
-
-	if (it.logState.Offset+incr) >= it.logState.Cutset ||
-		reten > it.logState.RetentionOffset {
-
-		if reten > it.logState.RetentionOffset {
-			it.logState.RetentionOffset = reten
-		}
-
-		logStateNew := it.logState
-		if (it.logState.Offset + incr) >= it.logState.Cutset {
-			logStateNew.Cutset += incr + logRange
-		}
-
-		if ss := it.store.Put(keySysLogState, jsonEncode(&logStateNew), &storage.WriteOptions{
-			Sync: true,
-		}); !ss.OK() {
-			return 0, ss.Error()
-		}
-		it.logState.Cutset = logStateNew.Cutset
-
-		hlog.Printf("debug", "database %s, reset log-id to %d~%d, retention %d",
-			it.dbName, it.logState.Offset+incr, it.logState.Cutset, it.logState.RetentionOffset)
-	}
-
-	it.logState.Offset += incr
-
-	return it.logState.Offset, nil
+	return it.alloc.logSync(incr, reten, it.dbName)
 }
 
 func (it *dbReplica) isClosed() bool {
@@ -388,30 +467,8 @@ func (it *dbReplica) Close() error {
 		it.incrMgr.flush()
 	}
 
-	{
-		it.verMu.Lock()
-		if it.verCutset > it.verOffset {
-
-			it.verCutset = it.verOffset
-
-			if rs := it.store.Put(keySysVerCutset,
-				[]byte(strconv.FormatUint(it.verCutset, 10)), &storage.WriteOptions{
-					Sync: true,
-				}); !rs.OK() {
-				hlog.Printf("info", "db error %s", rs.ErrorMessage())
-			} else {
-				hlog.Printf(
-					"info",
-					"kvgo database %s, flush log-id offset %d",
-					it.dbName,
-					it.verCutset,
-				)
-			}
-		}
-		it.verMu.Unlock()
-	}
-
 	if it.ownStore {
+		releaseStoreAllocator(it.store, it.dbName)
 		it.store.Close()
 	}
 

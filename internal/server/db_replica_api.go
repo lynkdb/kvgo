@@ -196,9 +196,6 @@ func (it *dbReplica) write(req *kvapi.WriteRequest, cVer uint64) *kvapi.ResultSe
 	if (cVerOn && !it.cfg.Feature.WriteLogDisable) ||
 		req.Meta.Expired > 0 {
 
-		it.logMu.Lock()
-		defer it.logMu.Unlock()
-
 		logId, err := it.logSync(1, 0)
 		if err != nil {
 			return newResultSetWithServerError(err.Error())
@@ -333,12 +330,12 @@ func (it *dbReplica) Delete(req *kvapi.DeleteRequest) *kvapi.ResultSet {
 	}
 
 	batch.Delete(keyEncode(nsKeyData, req.Key))
+	if meta != nil && meta.Expired > 0 {
+		batch.Delete(keyExpireEncode(meta.Expired, req.Key))
+	}
 
 	if cVerOn && !it.cfg.Feature.WriteLogDisable &&
 		!kvapi.AttrAllow(req.Attrs, kvapi.Write_Attrs_InnerSync) {
-
-		it.logMu.Lock()
-		defer it.logMu.Unlock()
 
 		logId, err := it.logSync(1, 0)
 		if err != nil {

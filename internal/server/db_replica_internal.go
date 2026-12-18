@@ -79,11 +79,12 @@ func (it *dbReplica) logRange(req *kvapi.LogRangeRequest) (*kvapi.LogRangeRespon
 		req.UpperLog = 1 << 63
 	}
 
-	if req.LowerLog < it.logState.RetentionOffset {
+	logState := it.alloc.logStateSnapshot()
+	if req.LowerLog < logState.RetentionOffset {
 		testPrintf("log-range out retention, replica %d, req log %d, local log %d",
-			req.ReplicaId, req.LowerLog, it.logState.RetentionOffset)
+			req.ReplicaId, req.LowerLog, logState.RetentionOffset)
 		return &kvapi.LogRangeResponse{
-			LogOffset:         it.logState.Offset,
+			LogOffset:         logState.Offset,
 			LogOffsetOutrange: true,
 		}, nil
 	}
@@ -188,7 +189,15 @@ func (it *dbReplica) logKeyRangeMeta(req *kvapi.LogKeyRangeRequest) (*kvapi.Resu
 	return rs, nil
 }
 
-func (it *dbReplica) _writePrepare(req *kvapi.WriteProposalRequest) (*kvapi.Meta, error) {
+type prepareClientError struct {
+	msg string
+}
+
+func (e *prepareClientError) Error() string {
+	return e.msg
+}
+
+func (it *dbReplica) _writePrepare(req *kvapi.WriteProposalRequest) (*kvapi.Meta, bool, error) {
 
 	if it.cfg.Server.MetricsEnable {
 		t0 := time.Now()
@@ -198,14 +207,18 @@ func (it *dbReplica) _writePrepare(req *kvapi.WriteProposalRequest) (*kvapi.Meta
 		}()
 	}
 
-	if req.Write == nil {
-		return nil, errors.New("invalid request")
+	if req == nil || req.Write == nil {
+		return nil, false, errors.New("invalid request")
+	}
+
+	if req.Write.Meta == nil {
+		req.Write.Meta = &kvapi.Meta{}
 	}
 
 	it.proposalMu.Lock()
 	defer it.proposalMu.Unlock()
 
-	tn := time.Now().UnixNano() / 1e6
+	tn := time.Now().UnixMilli()
 
 	if len(it.proposals) > 10 {
 		dels := []string{}
@@ -221,12 +234,75 @@ func (it *dbReplica) _writePrepare(req *kvapi.WriteProposalRequest) (*kvapi.Meta
 
 	p, ok := it.proposals[string(req.Write.Key)]
 	if ok && p.expired > tn && p.id != req.Id {
-		return nil, errors.New("write deny")
+		return nil, false, errors.New("write deny")
 	}
 
-	pLog, err := it.versionSync(1, 0)
+	it.mu.RLock()
+	meta, err := it.getMeta(req.Write.Key)
+	it.mu.RUnlock()
+	if meta == nil && err != nil {
+		return nil, false, err
+	}
+
+	if meta != nil && meta.Expired > 0 && meta.Expired < tn {
+		meta = nil
+	}
+
+	var baseVer uint64
+	if meta != nil {
+		baseVer = meta.Version
+
+		if req.Write.PrevVersion > 0 && req.Write.PrevVersion != meta.Version {
+			return nil, false, &prepareClientError{msg: "invalid prev_version"}
+		}
+
+		if req.Write.PrevChecksum > 0 && req.Write.PrevChecksum != meta.Checksum {
+			return nil, false, &prepareClientError{msg: "invalid prev_data_check"}
+		}
+
+		if req.Write.PrevAttrs > 0 && !kvapi.AttrAllow(meta.Attrs, req.Write.PrevAttrs) {
+			return nil, false, &prepareClientError{msg: "invalid prev_attrs"}
+		}
+
+		if req.Write.PrevIncrId > 0 && req.Write.PrevIncrId != meta.IncrId {
+			return nil, false, &prepareClientError{
+				msg: fmt.Sprintf("invalid prev_incr_id (prev %d, req %d)", meta.IncrId, req.Write.PrevIncrId),
+			}
+		}
+
+		if req.Write.CreateOnly ||
+			(req.Write.Meta.Expired == meta.Expired &&
+				(req.Write.Meta.IncrId == 0 || req.Write.Meta.IncrId == meta.IncrId) &&
+				(req.Write.PrevIncrId == 0 || req.Write.PrevIncrId == meta.IncrId) &&
+				(req.Write.Meta.Checksum > 0 && req.Write.Meta.Checksum == meta.Checksum)) {
+			return &kvapi.Meta{
+				Version: meta.Version,
+				IncrNs:  meta.IncrNs,
+				IncrId:  meta.IncrId,
+				Updated: meta.Updated,
+			}, true, nil
+		}
+
+		if req.Write.Meta.IncrNs == 0 && meta.IncrNs > 0 {
+			req.Write.Meta.IncrNs = meta.IncrNs
+		}
+
+		if req.Write.Meta.IncrId == 0 && meta.IncrId > 0 {
+			req.Write.Meta.IncrId = meta.IncrId
+		}
+
+		if meta.Attrs > 0 && !kvapi.AttrAllow(req.Write.Attrs, kvapi.Write_Attrs_InnerSync) {
+			req.Write.Meta.Attrs |= meta.Attrs
+		}
+
+		if len(meta.Extra) > 0 && len(req.Write.Meta.Extra) == 0 {
+			req.Write.Meta.Extra = bytesClone(meta.Extra)
+		}
+	}
+
+	pLog, err := it.versionSync(1, baseVer)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	pIncNs := req.Write.Meta.IncrNs
@@ -234,9 +310,13 @@ func (it *dbReplica) _writePrepare(req *kvapi.WriteProposalRequest) (*kvapi.Meta
 	if req.Write.IncrNamespace != "" && req.Write.Meta.IncrId == 0 {
 		pIncNs, pIncId, err = it.incrMgr.sync(req.Write.IncrNamespace, 1, 0, req.Write.Key)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
+
+	req.Write.Meta.Version = pLog
+	req.Write.Meta.IncrNs = pIncNs
+	req.Write.Meta.IncrId = pIncId
 
 	it.proposals[string(req.Write.Key)] = &proposalx{
 		id:      req.Id,
@@ -248,7 +328,7 @@ func (it *dbReplica) _writePrepare(req *kvapi.WriteProposalRequest) (*kvapi.Meta
 		Version: pLog,
 		IncrNs:  pIncNs,
 		IncrId:  pIncId,
-	}, nil
+	}, false, nil
 }
 
 func (it *dbReplica) _writeAccept(req *kvapi.WriteProposalRequest) (*kvapi.Meta, error) {
@@ -261,12 +341,12 @@ func (it *dbReplica) _writeAccept(req *kvapi.WriteProposalRequest) (*kvapi.Meta,
 		}()
 	}
 
-	if req.Write.Meta == nil {
+	if req == nil || req.Write == nil || req.Write.Meta == nil {
 		return nil, errors.New("invalid request")
 	}
 
 	var (
-		tn     = time.Now().UnixNano() / 1e6
+		tn     = time.Now().UnixMilli()
 		cVerOn = true
 		cVer   = req.Write.Meta.Version
 		cIncNs = req.Write.Meta.IncrNs
@@ -277,7 +357,7 @@ func (it *dbReplica) _writeAccept(req *kvapi.WriteProposalRequest) (*kvapi.Meta,
 	defer it.proposalMu.Unlock()
 
 	pp, ok := it.proposals[string(req.Write.Key)]
-	if !ok || pp.expired < tn || pp.write == nil {
+	if !ok || pp.id != req.Id || pp.expired < tn || pp.write == nil {
 		return nil, errors.New("deny")
 	}
 
@@ -309,13 +389,13 @@ func (it *dbReplica) _writeAccept(req *kvapi.WriteProposalRequest) (*kvapi.Meta,
 		pp.write.Write.Meta.Updated = tn
 	}
 
-	// if pp.write.Write.Meta.Created < 1 {
-	// 	pp.write.Write.Meta.Created = tn
-	// }
-
 	pp.write.Write.Meta.Version = cVer
-	pp.write.Write.Meta.IncrNs = cIncNs
-	pp.write.Write.Meta.IncrId = cIncId
+	if cIncNs > 0 {
+		pp.write.Write.Meta.IncrNs = cIncNs
+	}
+	if cIncId > 0 {
+		pp.write.Write.Meta.IncrId = cIncId
+	}
 
 	bsMeta, bsData, err := pp.write.Write.Encode()
 	if err != nil {
@@ -334,9 +414,6 @@ func (it *dbReplica) _writeAccept(req *kvapi.WriteProposalRequest) (*kvapi.Meta,
 
 	if (cVerOn && !it.cfg.Feature.WriteLogDisable) ||
 		pp.write.Write.Meta.Expired > 0 {
-
-		it.logMu.Lock()
-		defer it.logMu.Unlock()
 
 		logId, err := it.logSync(1, 0)
 		if err != nil {
@@ -389,12 +466,15 @@ func (it *dbReplica) _writeAccept(req *kvapi.WriteProposalRequest) (*kvapi.Meta,
 
 	return &kvapi.Meta{
 		Version: cVer,
-		IncrNs:  cIncNs,
-		IncrId:  cIncId,
+		IncrNs:  pp.write.Write.Meta.IncrNs,
+		IncrId:  pp.write.Write.Meta.IncrId,
 	}, nil
 }
 
-func (it *dbReplica) _deletePrepare(req *kvapi.DeleteProposalRequest) (*kvapi.Meta, error) {
+func (it *dbReplica) _deletePrepare(
+	req *kvapi.DeleteProposalRequest,
+	prevVersion, prevChecksum, prevAttrs uint64,
+) (*kvapi.Meta, bool, error) {
 
 	if it.cfg.Server.MetricsEnable {
 		t0 := time.Now()
@@ -404,10 +484,18 @@ func (it *dbReplica) _deletePrepare(req *kvapi.DeleteProposalRequest) (*kvapi.Me
 		}()
 	}
 
+	if req == nil {
+		return nil, false, errors.New("invalid request")
+	}
+
+	if req.Meta == nil {
+		req.Meta = &kvapi.Meta{}
+	}
+
 	it.proposalMu.Lock()
 	defer it.proposalMu.Unlock()
 
-	tn := time.Now().UnixNano() / 1e6
+	tn := time.Now().UnixMilli()
 
 	if len(it.proposals) > 10 {
 		dels := []string{}
@@ -423,13 +511,43 @@ func (it *dbReplica) _deletePrepare(req *kvapi.DeleteProposalRequest) (*kvapi.Me
 
 	p, ok := it.proposals[string(req.Key)]
 	if ok && p.expired > tn && p.id != req.Id {
-		return nil, errors.New("write deny")
+		return nil, false, errors.New("write deny")
 	}
 
-	pLog, err := it.versionSync(1, 0)
-	if err != nil {
-		return nil, err
+	it.mu.RLock()
+	meta, err := it.getMeta(req.Key)
+	it.mu.RUnlock()
+	if meta == nil && err != nil {
+		return nil, false, err
 	}
+
+	var (
+		existed = false
+		baseVer uint64
+	)
+	if meta != nil {
+		existed = true
+		baseVer = meta.Version
+
+		if prevVersion > 0 && prevVersion != meta.Version {
+			return nil, false, &prepareClientError{msg: "invalid prev_version"}
+		}
+
+		if prevChecksum > 0 && prevChecksum != meta.Checksum {
+			return nil, false, &prepareClientError{msg: "invalid prev_data_check"}
+		}
+
+		if prevAttrs > 0 && !kvapi.AttrAllow(meta.Attrs, prevAttrs) {
+			return nil, false, &prepareClientError{msg: "invalid prev_attrs"}
+		}
+	}
+
+	pLog, err := it.versionSync(1, baseVer)
+	if err != nil {
+		return nil, false, err
+	}
+
+	req.Meta.Version = pLog
 
 	it.proposals[string(req.Key)] = &proposalx{
 		id:      req.Id,
@@ -439,7 +557,7 @@ func (it *dbReplica) _deletePrepare(req *kvapi.DeleteProposalRequest) (*kvapi.Me
 
 	return &kvapi.Meta{
 		Version: pLog,
-	}, nil
+	}, existed, nil
 }
 
 func (it *dbReplica) _deleteAccept(req *kvapi.DeleteProposalRequest) (*kvapi.Meta, error) {
@@ -452,12 +570,12 @@ func (it *dbReplica) _deleteAccept(req *kvapi.DeleteProposalRequest) (*kvapi.Met
 		}()
 	}
 
-	if req.Meta == nil {
+	if req == nil || req.Meta == nil {
 		return nil, errors.New("invalid request")
 	}
 
 	var (
-		tn     = time.Now().UnixNano() / 1e6
+		tn     = time.Now().UnixMilli()
 		cVerOn = true
 		cVer   = req.Meta.Version
 	)
@@ -466,7 +584,7 @@ func (it *dbReplica) _deleteAccept(req *kvapi.DeleteProposalRequest) (*kvapi.Met
 	defer it.proposalMu.Unlock()
 
 	pp, ok := it.proposals[string(req.Key)]
-	if !ok || pp.expired < tn || pp.delete == nil {
+	if !ok || pp.id != req.Id || pp.expired < tn || pp.delete == nil {
 		return nil, errors.New("deny")
 	}
 
@@ -491,10 +609,6 @@ func (it *dbReplica) _deleteAccept(req *kvapi.DeleteProposalRequest) (*kvapi.Met
 		pp.delete.Meta.Updated = tn
 	}
 
-	// if pp.delete.Meta.Created < 1 {
-	// 	pp.delete.Meta.Created = tn
-	// }
-
 	pp.delete.Meta.Version = cVer
 
 	batch := it.store.NewBatch()
@@ -504,6 +618,9 @@ func (it *dbReplica) _deleteAccept(req *kvapi.DeleteProposalRequest) (*kvapi.Met
 	}
 
 	batch.Delete(keyEncode(nsKeyData, pp.delete.Key))
+	if meta != nil && meta.Expired > 0 {
+		batch.Delete(keyExpireEncode(meta.Expired, pp.delete.Key))
+	}
 
 	if it.cfg.Server.MetricsEnable {
 		metricCounter.Add(metricStorage, "Key.Delete", 1)
@@ -512,9 +629,6 @@ func (it *dbReplica) _deleteAccept(req *kvapi.DeleteProposalRequest) (*kvapi.Met
 
 	if cVerOn && !it.cfg.Feature.WriteLogDisable &&
 		!kvapi.AttrAllow(pp.delete.Attrs, kvapi.Write_Attrs_InnerSync) {
-
-		it.logMu.Lock()
-		defer it.logMu.Unlock()
 
 		logId, err := it.logSync(1, 0)
 		if err != nil {
@@ -556,6 +670,44 @@ func (it *dbReplica) _deleteAccept(req *kvapi.DeleteProposalRequest) (*kvapi.Met
 	return &kvapi.Meta{
 		Version: cVer,
 	}, nil
+}
+
+func (it *dbReplica) deleteSync(key []byte, version uint64, attrs uint64) *kvapi.ResultSet {
+
+	it.mu.Lock()
+	defer it.mu.Unlock()
+
+	meta, err := it.getMeta(key)
+	if meta == nil && err != nil {
+		return newResultSetWithServerError(err.Error())
+	}
+
+	if _, err := it.versionSync(0, version); err != nil {
+		return newResultSetWithServerError(err.Error())
+	}
+
+	if meta == nil {
+		return newResultSetOK()
+	}
+
+	if version > 0 && meta.Version >= version {
+		return newResultSetOK()
+	}
+
+	batch := it.store.NewBatch()
+	if !kvapi.AttrAllow(attrs, kvapi.Write_Attrs_RetainMeta) {
+		batch.Delete(keyEncode(nsKeyMeta, key))
+	}
+	batch.Delete(keyEncode(nsKeyData, key))
+	if meta.Expired > 0 {
+		batch.Delete(keyExpireEncode(meta.Expired, key))
+	}
+
+	if ss := batch.Apply(nil); !ss.OK() {
+		return newResultSetWithServerError(ss.ErrorMessage())
+	}
+
+	return newResultSetOK()
 }
 
 func (it *dbReplica) trySplit(shard, next *kvapi.DatabaseMap_Shard, avgSize int64) ([]byte, error) {

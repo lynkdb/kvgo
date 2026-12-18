@@ -198,6 +198,7 @@ func (it *storeManager) closeAll() error {
 	it.mu.Lock()
 	defer it.mu.Unlock()
 	for _, s := range it.stores {
+		releaseStoreAllocator(s.store, s.databaseId)
 		s.store.Close()
 	}
 	it.stores = map[uint64]*storeDatabase{} //storage.Conn{}

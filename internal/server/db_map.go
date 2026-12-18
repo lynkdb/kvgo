@@ -786,35 +786,48 @@ func (it *dbMap) setReplicaStatus(repId uint64, fn func(*kvapi.DatabaseMapStatus
 	fn(rep)
 }
 
+func cloneReplicaStatus(src *kvapi.DatabaseMapStatus_Replica) *kvapi.DatabaseMapStatus_Replica {
+	if src == nil {
+		return nil
+	}
+	cp := &kvapi.DatabaseMapStatus_Replica{
+		Action:     src.Action,
+		MapVersion: src.MapVersion,
+		Used:       src.Used,
+		Keys:       src.Keys,
+		Updated:    src.Updated,
+		LogVersion: src.LogVersion,
+	}
+	if len(src.KeyStats) > 0 {
+		cp.KeyStats = append([]*kvapi.DatabaseMapStatus_KeyStat(nil), src.KeyStats...)
+	}
+	return cp
+}
+
 func (it *dbMap) statusReplica(repId uint64) *kvapi.DatabaseMapStatus_Replica {
-	it.stmut.Lock()
-	defer it.stmut.Unlock()
-	if it.status.Replicas == nil {
-		it.status.Replicas = map[uint64]*kvapi.DatabaseMapStatus_Replica{}
-	}
-	rep, ok := it.status.Replicas[repId]
-	if !ok {
-		rep = &kvapi.DatabaseMapStatus_Replica{
-			//
+	it.stmut.RLock()
+	defer it.stmut.RUnlock()
+	if it.status.Replicas != nil {
+		if rep, ok := it.status.Replicas[repId]; ok {
+			return cloneReplicaStatus(rep)
 		}
-		it.status.Replicas[repId] = rep
 	}
-	return rep
+	return &kvapi.DatabaseMapStatus_Replica{}
 }
 
 func (it *dbMap) shardReplicaStatusList(
 	shard *kvapi.DatabaseMap_Shard,
 ) map[uint64]*kvapi.DatabaseMapStatus_Replica {
-	it.stmut.Lock()
-	defer it.stmut.Unlock()
-	if it.status.Replicas == nil {
-		it.status.Replicas = map[uint64]*kvapi.DatabaseMapStatus_Replica{}
-	}
+	it.stmut.RLock()
+	defer it.stmut.RUnlock()
 	reps := map[uint64]*kvapi.DatabaseMapStatus_Replica{}
+	if it.status.Replicas == nil {
+		return reps
+	}
 	for _, rep := range shard.Replicas {
 		rs, ok := it.status.Replicas[rep.Id]
 		if ok {
-			reps[rep.Id] = rs
+			reps[rep.Id] = cloneReplicaStatus(rs)
 		}
 	}
 	return reps

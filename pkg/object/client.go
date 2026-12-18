@@ -81,11 +81,15 @@ func (cn *objectClient) Put(dstPath, localFilepath string) *kvapi.ResultSet {
 
 		bsize := int(blockSize)
 		if n == num {
-			bsize = int(block0.Size % blockSize)
+			if block0.Size == 0 {
+				bsize = 0
+			} else if rem := block0.Size % blockSize; rem > 0 {
+				bsize = int(rem)
+			}
 		}
 
 		bs := make([]byte, bsize)
-		if rn, err := fp.ReadAt(bs, int64(n)*blockSize); err != nil {
+		if rn, err := fp.ReadAt(bs, int64(n)*blockSize); err != nil && !(err == io.EOF && rn == bsize) {
 			return newResultSetWithClientError(err.Error())
 		} else if rn != bsize {
 			return newResultSetWithClientError("io error")

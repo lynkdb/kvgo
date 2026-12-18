@@ -476,25 +476,28 @@ func (it *dbServer) jobStatusMergeSetup() error {
 				if tm.data.ReplicaNum == 1 {
 					actions[kReplicaStatus_Ready] = 1
 
-				} else if len(repInst.localStatus.iterPulls) > 0 {
-					//
-					for _, v := range repInst.localStatus.iterPulls {
+				} else {
+					repInst.localStatus.mu.Lock()
+					if len(repInst.localStatus.iterPulls) > 0 {
+						for _, v := range repInst.localStatus.iterPulls {
 
-						if v.mapVersion != shardVersion {
-							continue
+							if v.mapVersion != shardVersion {
+								continue
+							}
+
+							if (kvapi.AttrAllow(rep.Action, kReplicaSetup_In) ||
+								kvapi.AttrAllow(rep.Action, kReplicaSetup_MoveIn)) &&
+								kvapi.AttrAllow(uint64(v.value), kReplicaStatus_Ready) {
+								actions[kReplicaStatus_Ready] += 1
+							}
 						}
 
-						if (kvapi.AttrAllow(rep.Action, kReplicaSetup_In) ||
-							kvapi.AttrAllow(rep.Action, kReplicaSetup_MoveIn)) &&
-							kvapi.AttrAllow(uint64(v.value), kReplicaStatus_Ready) {
+						// TODO
+						if kvapi.AttrAllow(rep.Action, kReplicaSetup_In) {
 							actions[kReplicaStatus_Ready] += 1
 						}
 					}
-
-					// TODO
-					if kvapi.AttrAllow(rep.Action, kReplicaSetup_In) {
-						actions[kReplicaStatus_Ready] += 1
-					}
+					repInst.localStatus.mu.Unlock()
 				}
 
 				if kvapi.AttrAllow(shard.Action, kShardSetup_In) {

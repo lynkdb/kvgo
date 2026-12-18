@@ -16,6 +16,7 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	mrand "math/rand"
 	"time"
@@ -28,7 +29,42 @@ import (
 
 type pQueItem struct {
 	logVersion uint64
+	incrNs     uint32
 	incrId     uint64
+	noopMeta   *kvapi.Meta
+	clientErr  string
+	existed    bool
+}
+
+func cloneWriteRequest(src *kvapi.WriteRequest) *kvapi.WriteRequest {
+	cp := &kvapi.WriteRequest{
+		Database:      src.Database,
+		Key:           bytesClone(src.Key),
+		Value:         bytesClone(src.Value),
+		Attrs:         src.Attrs,
+		PrevVersion:   src.PrevVersion,
+		PrevChecksum:  src.PrevChecksum,
+		PrevAttrs:     src.PrevAttrs,
+		PrevIncrId:    src.PrevIncrId,
+		CreateOnly:    src.CreateOnly,
+		IncrNamespace: src.IncrNamespace,
+	}
+	if src.Meta != nil {
+		cp.Meta = &kvapi.Meta{
+			Version:  src.Meta.Version,
+			IncrNs:   src.Meta.IncrNs,
+			IncrId:   src.Meta.IncrId,
+			Updated:  src.Meta.Updated,
+			Expired:  src.Meta.Expired,
+			Attrs:    src.Meta.Attrs,
+			Size:     src.Meta.Size,
+			Checksum: src.Meta.Checksum,
+			Extra:    bytesClone(src.Meta.Extra),
+		}
+	} else {
+		cp.Meta = &kvapi.Meta{}
+	}
+	return cp
 }
 
 func (it *dbServer) apiWrite(
@@ -48,6 +84,10 @@ func (it *dbServer) apiWrite(
 			len(selectShard.replicas), selectShard.replicaNum))
 	}
 
+	if err := req.Valid(); err != nil {
+		return newResultSetWithClientError(err.Error())
+	}
+
 	var (
 		t0 = timeNow()
 	)
@@ -64,128 +104,91 @@ func (it *dbServer) apiWrite(
 		testPrintf("write to replicas %d/%d", len(selectShard.replicas), selectShard.replicaNum)
 	}
 
-	mainReplica := selectShard.replicas[0]
-
-	meta, err := mainReplica.getMeta(req.Key)
-	if meta == nil && err != nil {
-		return newResultSetWithServerError(err.Error())
-	}
-
 	if req.Meta == nil {
 		req.Meta = &kvapi.Meta{}
 	}
 
 	if req.Meta.Updated <= 0 || !kvapi.AttrAllow(req.Attrs, kvapi.Write_Attrs_InnerSync) {
-		req.Meta.Updated = t0.UnixNano() / 1e6
+		req.Meta.Updated = t0.UnixMilli()
 	}
-
-	if meta != nil {
-
-		if req.PrevVersion > 0 && req.PrevVersion != meta.Version {
-			return newResultSetWithClientError("invalid prev_version")
-		}
-
-		if req.PrevChecksum > 0 && req.PrevChecksum != meta.Checksum {
-			return newResultSetWithClientError("invalid prev_data_check")
-		}
-
-		if req.PrevAttrs > 0 && !kvapi.AttrAllow(meta.Attrs, req.PrevAttrs) {
-			return newResultSetWithClientError("invalid prev_attrs")
-		}
-
-		if req.PrevIncrId > 0 && req.PrevIncrId != meta.IncrId {
-			return newResultSetWithClientError(
-				fmt.Sprintf("invalid prev_incr_id (prev %d, req %d)", meta.IncrId, req.PrevIncrId),
-			)
-		}
-
-		if req.CreateOnly ||
-			(req.Meta.Updated < meta.Updated) ||
-			(req.Meta.Expired == meta.Expired &&
-				(req.Meta.IncrId == 0 || req.Meta.IncrId == meta.IncrId) &&
-				(req.PrevIncrId == 0 || req.PrevIncrId == meta.IncrId) &&
-				(req.Meta.Checksum > 0 && req.Meta.Checksum == meta.Checksum)) {
-
-			rs := newResultSetOK()
-			resultSetAppend(rs, req.Key, &kvapi.Meta{
-				Version: meta.Version,
-				IncrNs:  meta.IncrNs,
-				IncrId:  meta.IncrId,
-				Updated: meta.Updated,
-				// Created: meta.Created,
-			}, nil)
-			return rs
-		}
-
-		if req.Meta.IncrNs == 0 && meta.IncrNs > 0 {
-			req.Meta.IncrNs = meta.IncrNs
-		}
-
-		if req.Meta.IncrId == 0 && meta.IncrId > 0 {
-			req.Meta.IncrId = meta.IncrId
-		}
-
-		if meta.Attrs > 0 && !kvapi.AttrAllow(req.Attrs, kvapi.Write_Attrs_InnerSync) {
-			req.Meta.Attrs |= meta.Attrs
-		}
-
-		// if meta.Created > 0 {
-		// 	req.Meta.Created = meta.Created
-		// }
-
-		if len(meta.Extra) > 0 && len(req.Meta.Extra) == 0 {
-			req.Meta.Extra = meta.Extra
-		}
-	}
-
-	// if req.Meta.Created == 0 {
-	// 	req.Meta.Created = req.Meta.Updated
-	// }
 
 	var (
-		nCap = selectShard.replicaNum
-		pNum = 0
-		pLog = uint64(0)
-		pInc = uint64(0)
-		pQue = make(chan pQueItem, nCap+1)
-		pTTL = time.Millisecond * time.Duration(writeProposalTTL)
+		nCap       = selectShard.replicaNum
+		nReps      = len(selectShard.replicas)
+		pNum       = 0
+		noopNum    = 0
+		doneNum    = 0
+		pLog       = uint64(0)
+		pIncNs     = uint32(0)
+		pInc       = uint64(0)
+		noopMeta   *kvapi.Meta
+		clientErr  string
+		pQue       = make(chan pQueItem, nReps+1)
+		pTTL       = time.Millisecond * time.Duration(writeProposalTTL)
+		proposalId = randUint64()
 	)
 
-	reqPrepare := &kvapi.WriteProposalRequest{
-		Id:    randUint64(),
-		Write: req,
-	}
-
 	for _, trep := range selectShard.replicas {
+		repReq := &kvapi.WriteProposalRequest{
+			Id:    proposalId,
+			Write: cloneWriteRequest(req),
+		}
 
-		go func(trep *dbReplica, req *kvapi.WriteProposalRequest) {
+		go func(trep *dbReplica, prepReq *kvapi.WriteProposalRequest) {
 
-			pMeta, err := trep._writePrepare(req)
+			pMeta, noop, err := trep._writePrepare(prepReq)
 
-			if err == nil && pMeta != nil && pMeta.Version > 0 {
+			if err != nil {
+				var ce *prepareClientError
+				if errors.As(err, &ce) {
+					pQue <- pQueItem{clientErr: ce.msg}
+				} else {
+					pQue <- pQueItem{}
+				}
+				return
+			}
+
+			if noop && pMeta != nil {
+				pQue <- pQueItem{noopMeta: pMeta}
+				return
+			}
+
+			if pMeta != nil && pMeta.Version > 0 {
 				pQue <- pQueItem{
 					logVersion: pMeta.Version,
+					incrNs:     pMeta.IncrNs,
 					incrId:     pMeta.IncrId,
 				}
 			} else {
-				pQue <- pQueItem{
-					logVersion: 0,
-				}
+				pQue <- pQueItem{}
 			}
-		}(trep, reqPrepare)
+		}(trep, repReq)
 	}
 
 	for {
 
 		select {
 		case v := <-pQue:
-			if v.logVersion > 0 {
+			doneNum += 1
+			if v.clientErr != "" {
+				if clientErr == "" {
+					clientErr = v.clientErr
+				}
+			} else if v.noopMeta != nil {
+				noopNum += 1
+				if noopMeta == nil || v.noopMeta.Version > noopMeta.Version {
+					noopMeta = v.noopMeta
+				}
+			} else if v.logVersion > 0 {
 				pNum += 1
 				if v.logVersion > pLog {
 					pLog = v.logVersion
 				}
 				if v.incrId > pInc {
 					pInc = v.incrId
+					pIncNs = v.incrNs
+				} else if v.incrId == pInc && v.incrNs > 0 && pIncNs == 0 {
+					pIncNs = v.incrNs
 				}
 			}
 
@@ -193,38 +196,53 @@ func (it *dbServer) apiWrite(
 			pTTL = -1
 		}
 
-		if (pNum*2) > nCap || pTTL == -1 {
-			if pNum < nCap && pTTL > 0 {
-				pTTL = time.Millisecond * 10
-				continue
-			}
+		if doneNum >= nReps || pTTL == -1 {
 			break
+		}
+		if ((pNum*2) > nCap || (noopNum*2) > nCap) && pTTL > 0 {
+			pTTL = time.Millisecond * 10
 		}
 	}
 
+	if (noopNum*2) > nCap && noopMeta != nil {
+		rs := newResultSetOK()
+		resultSetAppend(rs, req.Key, &kvapi.Meta{
+			Version: noopMeta.Version,
+			IncrNs:  noopMeta.IncrNs,
+			IncrId:  noopMeta.IncrId,
+			Updated: noopMeta.Updated,
+		}, nil)
+		return rs
+	}
+
 	if (pNum * 2) <= nCap {
+		if clientErr != "" {
+			return newResultSetWithClientError(clientErr)
+		}
 		return newResultSetWithServerError(fmt.Sprintf("p1 fail %d/%d", pNum, nCap))
 	}
 
 	pNum = 0
+	doneNum = 0
 	pTTL = time.Millisecond * time.Duration(writeProposalTTL)
-	pQue2 := make(chan uint64, nCap+1)
-
-	reqAccept := &kvapi.WriteProposalRequest{
-		Id: reqPrepare.Id,
-		Write: &kvapi.WriteRequest{
-			Key: req.Key,
-			Meta: &kvapi.Meta{
-				Version: pLog,
-				IncrId:  pInc,
-			},
-		},
-	}
+	pQue2 := make(chan uint64, nReps+1)
 
 	for _, trep := range selectShard.replicas {
-		go func(trep *dbReplica, req *kvapi.WriteProposalRequest) {
+		repAccept := &kvapi.WriteProposalRequest{
+			Id: proposalId,
+			Write: &kvapi.WriteRequest{
+				Key:   bytesClone(req.Key),
+				Attrs: req.Attrs,
+				Meta: &kvapi.Meta{
+					Version: pLog,
+					IncrNs:  pIncNs,
+					IncrId:  pInc,
+				},
+			},
+		}
+		go func(trep *dbReplica, accReq *kvapi.WriteProposalRequest) {
 
-			aMeta, err := trep._writeAccept(req)
+			aMeta, err := trep._writeAccept(accReq)
 
 			if err == nil && aMeta != nil && aMeta.Version == pLog {
 				pQue2 <- 1
@@ -232,13 +250,14 @@ func (it *dbServer) apiWrite(
 				pQue2 <- 0
 			}
 
-		}(trep, reqAccept)
+		}(trep, repAccept)
 	}
 
 	for {
 
 		select {
 		case v := <-pQue2:
+			doneNum += 1
 			if v == 1 {
 				pNum += 1
 			}
@@ -247,12 +266,11 @@ func (it *dbServer) apiWrite(
 			pTTL = -1
 		}
 
-		if (pNum*2) > nCap || pTTL == -1 {
-			if pNum < nCap && pTTL > 0 {
-				pTTL = time.Millisecond * 10
-				continue
-			}
+		if doneNum >= nReps || pTTL == -1 {
 			break
+		}
+		if (pNum*2) > nCap && pTTL > 0 {
+			pTTL = time.Millisecond * 10
 		}
 	}
 
@@ -263,6 +281,7 @@ func (it *dbServer) apiWrite(
 	rs := newResultSetOK()
 	resultSetAppend(rs, req.Key, &kvapi.Meta{
 		Version: pLog,
+		IncrNs:  pIncNs,
 		IncrId:  pInc,
 		Updated: req.Meta.Updated,
 	}, nil)
@@ -287,6 +306,10 @@ func (it *dbServer) apiDelete(
 			len(selectShard.replicas), selectShard.replicaNum))
 	}
 
+	if err := req.Valid(); err != nil {
+		return newResultSetWithClientError(err.Error())
+	}
+
 	var (
 		t0 = timeNow()
 	)
@@ -299,78 +322,73 @@ func (it *dbServer) apiDelete(
 		}()
 	}
 
-	mainReplica := selectShard.replicas[0]
-
-	meta, err := mainReplica.getMeta(req.Key)
-	if meta == nil && err != nil {
-		return newResultSetWithServerError(err.Error())
-	}
-
-	if meta == nil {
-		return newResultSetOK()
-	}
-
-	if meta != nil {
-
-		if req.PrevVersion > 0 && req.PrevVersion != meta.Version {
-			return newResultSetWithClientError("invalid prev_version")
-		}
-
-		if req.PrevChecksum > 0 && req.PrevChecksum != meta.Checksum {
-			return newResultSetWithClientError("invalid prev_data_check")
-		}
-
-		if req.PrevAttrs > 0 && !kvapi.AttrAllow(meta.Attrs, req.PrevAttrs) {
-			return newResultSetWithClientError("invalid prev_attrs")
-		}
-	}
-
 	var (
-		nCap = selectShard.replicaNum
-		pNum = 0
-		pLog = uint64(0)
-		pInc = uint64(0)
-		pQue = make(chan pQueItem, nCap+1)
-		pTTL = time.Millisecond * time.Duration(writeProposalTTL)
+		nCap       = selectShard.replicaNum
+		nReps      = len(selectShard.replicas)
+		pNum       = 0
+		existedNum = 0
+		doneNum    = 0
+		pLog       = uint64(0)
+		clientErr  string
+		pQue       = make(chan pQueItem, nReps+1)
+		pTTL       = time.Millisecond * time.Duration(writeProposalTTL)
+		proposalId = randUint64()
 	)
 
-	reqPrepare := &kvapi.DeleteProposalRequest{
-		Id:    randUint64(),
-		Key:   req.Key,
-		Meta:  &kvapi.Meta{},
-		Attrs: req.Attrs,
-	}
-
 	for _, trep := range selectShard.replicas {
+		repPrepare := &kvapi.DeleteProposalRequest{
+			Id:    proposalId,
+			Key:   bytesClone(req.Key),
+			Meta:  &kvapi.Meta{},
+			Attrs: req.Attrs,
+		}
 
-		go func(trep *dbReplica, req *kvapi.DeleteProposalRequest) {
+		go func(trep *dbReplica, prepReq *kvapi.DeleteProposalRequest) {
 
-			pMeta, err := trep._deletePrepare(req)
+			pMeta, existed, err := trep._deletePrepare(
+				prepReq,
+				req.PrevVersion,
+				req.PrevChecksum,
+				req.PrevAttrs,
+			)
 
-			if err == nil && pMeta != nil && pMeta.Version > 0 {
+			if err != nil {
+				var ce *prepareClientError
+				if errors.As(err, &ce) {
+					pQue <- pQueItem{clientErr: ce.msg}
+				} else {
+					pQue <- pQueItem{}
+				}
+				return
+			}
+
+			if pMeta != nil && pMeta.Version > 0 {
 				pQue <- pQueItem{
 					logVersion: pMeta.Version,
-					incrId:     pMeta.IncrId,
+					existed:    existed,
 				}
 			} else {
-				pQue <- pQueItem{
-					logVersion: 0,
-				}
+				pQue <- pQueItem{}
 			}
-		}(trep, reqPrepare)
+		}(trep, repPrepare)
 	}
 
 	for {
 
 		select {
 		case v := <-pQue:
-			if v.logVersion > 0 {
+			doneNum += 1
+			if v.clientErr != "" {
+				if clientErr == "" {
+					clientErr = v.clientErr
+				}
+			} else if v.logVersion > 0 {
 				pNum += 1
+				if v.existed {
+					existedNum += 1
+				}
 				if v.logVersion > pLog {
 					pLog = v.logVersion
-				}
-				if v.incrId > pInc {
-					pInc = v.incrId
 				}
 			}
 
@@ -378,36 +396,42 @@ func (it *dbServer) apiDelete(
 			pTTL = -1
 		}
 
-		if (pNum*2) > nCap || pTTL == -1 {
-			if pNum < nCap && pTTL > 0 {
-				pTTL = time.Millisecond * 10
-				continue
-			}
+		if doneNum >= nReps || pTTL == -1 {
 			break
+		}
+		if (pNum*2) > nCap && pTTL > 0 {
+			pTTL = time.Millisecond * 10
 		}
 	}
 
 	if (pNum * 2) <= nCap {
+		if clientErr != "" {
+			return newResultSetWithClientError(clientErr)
+		}
 		return newResultSetWithServerError(fmt.Sprintf("p1 fail %d/%d", pNum, nCap))
 	}
 
-	pNum = 0
-	pTTL = time.Millisecond * time.Duration(writeProposalTTL)
-	pQue2 := make(chan uint64, nCap+1)
-
-	reqAccept := &kvapi.DeleteProposalRequest{
-		Id:  reqPrepare.Id,
-		Key: req.Key,
-		Meta: &kvapi.Meta{
-			Version: pLog,
-		},
-		Attrs: req.Attrs,
+	if existedNum == 0 {
+		return newResultSetOK()
 	}
 
-	for _, trep := range selectShard.replicas {
-		go func(trep *dbReplica, req *kvapi.DeleteProposalRequest) {
+	pNum = 0
+	doneNum = 0
+	pTTL = time.Millisecond * time.Duration(writeProposalTTL)
+	pQue2 := make(chan uint64, nReps+1)
 
-			aMeta, err := trep._deleteAccept(req)
+	for _, trep := range selectShard.replicas {
+		repAccept := &kvapi.DeleteProposalRequest{
+			Id:  proposalId,
+			Key: bytesClone(req.Key),
+			Meta: &kvapi.Meta{
+				Version: pLog,
+			},
+			Attrs: req.Attrs,
+		}
+		go func(trep *dbReplica, accReq *kvapi.DeleteProposalRequest) {
+
+			aMeta, err := trep._deleteAccept(accReq)
 
 			if err == nil && aMeta != nil && aMeta.Version == pLog {
 				pQue2 <- 1
@@ -415,13 +439,14 @@ func (it *dbServer) apiDelete(
 				pQue2 <- 0
 			}
 
-		}(trep, reqAccept)
+		}(trep, repAccept)
 	}
 
 	for {
 
 		select {
 		case v := <-pQue2:
+			doneNum += 1
 			if v == 1 {
 				pNum += 1
 			}
@@ -430,12 +455,11 @@ func (it *dbServer) apiDelete(
 			pTTL = -1
 		}
 
-		if (pNum*2) > nCap || pTTL == -1 {
-			if pNum < nCap && pTTL > 0 {
-				pTTL = time.Millisecond * 10
-				continue
-			}
+		if doneNum >= nReps || pTTL == -1 {
 			break
+		}
+		if (pNum*2) > nCap && pTTL > 0 {
+			pTTL = time.Millisecond * 10
 		}
 	}
 
@@ -467,27 +491,45 @@ func (it *dbServer) apiReadShard(
 			len(selectShard.replicas), selectShard.replicaNum))
 	}
 
-	if len(selectShard.replicas) > 1 {
-		if i := mrand.Intn(len(selectShard.replicas)); i > 0 {
-			selectShard.replicas = append(selectShard.replicas[i:], selectShard.replicas[:i]...)
+	reps := append([]*dbReplica(nil), selectShard.replicas...)
+	if len(reps) > 1 {
+		if i := mrand.Intn(len(reps)); i > 0 {
+			reps = append(reps[i:], reps[:i]...)
 		}
 	}
 
-	var rs *kvapi.ResultSet
+	var (
+		notFoundRs *kvapi.ResultSet
+		errRs      *kvapi.ResultSet
+	)
 
-	for _, rep := range selectShard.replicas {
+	for _, rep := range reps {
 
-		rs = rep.Read(&kvapi.ReadRequest{
+		rs := rep.Read(&kvapi.ReadRequest{
 			Keys:  selectShard.keys,
 			Attrs: req.Attrs,
 		})
 
-		if rs.OK() || rs.NotFound() {
-			break
+		if rs.OK() {
+			return rs
+		}
+		if rs.NotFound() {
+			if notFoundRs == nil {
+				notFoundRs = rs
+			}
+		} else if errRs == nil {
+			errRs = rs
 		}
 	}
 
-	return rs
+	if errRs != nil {
+		return errRs
+	}
+	if notFoundRs != nil {
+		return notFoundRs
+	}
+
+	return newResultSetWithServerError("server not ready")
 }
 
 func (it *dbServer) apiRead(
@@ -530,6 +572,9 @@ func (it *dbServer) apiRead(
 
 	for _, selectShard := range selectShards {
 		rs2 := it.apiReadShard(req, selectShard)
+		if !rs2.OK() && !rs2.NotFound() {
+			return rs2
+		}
 		for _, item := range rs2.Items {
 			if idx, ok := indexes[string(item.Key)]; ok && len(idx) > 0 {
 				rs.Items[idx[0]] = item
