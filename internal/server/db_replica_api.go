@@ -458,6 +458,17 @@ func (it *dbReplica) Read(req *kvapi.ReadRequest) *kvapi.ResultSet {
 }
 
 func (it *dbReplica) Range(req *kvapi.RangeRequest) *kvapi.ResultSet {
+	if req.Revert {
+		return it.rangeWithBounds(req, true, true)
+	}
+	return it.rangeWithBounds(req, false, false)
+}
+
+func (it *dbReplica) rangeWithBounds(
+	req *kvapi.RangeRequest,
+	lowerInclusive bool,
+	upperExclusive bool,
+) *kvapi.ResultSet {
 
 	var (
 		t0       = time.Now()
@@ -503,14 +514,11 @@ func (it *dbReplica) Range(req *kvapi.RangeRequest) *kvapi.ResultSet {
 		limitSize = kvapi.Service_Range_MaxSize
 	}
 
-	if req.Revert {
-		// (upper, lower]
-		// lowerKey = append(lowerKey, 0xff)
-		// upperKey = append(upperKey, 0x00)
-	} else {
-		// (lower, upper]
+	if !lowerInclusive {
 		lowerKey = append(lowerKey, 0x00)
-		upperKey = append(upperKey, 0xff)
+	}
+	if !upperExclusive {
+		upperKey = append(upperKey, 0x00)
 	}
 
 	var (

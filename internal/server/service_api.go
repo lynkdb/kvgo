@@ -169,7 +169,8 @@ func (it *serviceApiImpl) rangeRead(
 	}
 
 	hits := tmap.lookupByRange(req.LowerKey, req.UpperKey, req.Revert)
-	if len(hits) == 1 && hits[0].replicaNum == 1 && len(hits[0].replicas) > 0 {
+	if len(hits) == 1 && hits[0].replicaNum == 1 && len(hits[0].replicas) > 0 &&
+		len(hits[0].lowerKey) == 0 && len(hits[0].upperKey) == 0 {
 		return hits[0].replicas[0].Range(req)
 	} else if len(hits) > 0 {
 		return it.dbServer.apiRange(req, hits)

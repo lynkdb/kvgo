@@ -30,8 +30,8 @@ type transferManager struct {
 }
 
 type transferJobEntry struct {
-	job      *ConfigTransferJob   `json:"job"`
-	inOffset *JobTransferInOffset `json:"status"`
+	job      *ConfigTransferJob
+	inOffset *JobTransferInOffset
 }
 
 func newTransferManager() *transferManager {
@@ -369,19 +369,22 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 
 		for rn := int64(1); !it.isClosed() && jobEntry.inOffset.FullScan; rn++ {
 
-			var (
-				req = &kvapi.RangeRequest{
-					Database: job.Source.Database,
-					LowerKey: jobEntry.inOffset.KeyOffset,
-					UpperKey: bytes.Repeat([]byte{0xff}, 128),
-					Limit:    1000,
-					Attrs:    kvapi.Read_Attrs_MetaOnly,
-				}
+			req := &kvapi.RangeRequest{
+				Database: job.Source.Database,
+				LowerKey: jobEntry.inOffset.KeyOffset,
+				UpperKey: bytes.Repeat([]byte{0xff}, 128),
+				Limit:    1000,
+				Attrs:    kvapi.Read_Attrs_MetaOnly,
+			}
 
-				rs = client.innerRange(req)
+			rs := client.innerRange(req)
+			if !rs.OK() && !rs.NotFound() {
+				hlog.Printf("warn", "job-transfer %s full-pull range fail: %s",
+					job.UniId, rs.ErrorMessage())
+				return rs.Error()
+			}
 
-				logMetas = map[string]*kvapi.LogMeta{}
-			)
+			logMetas := map[string]*kvapi.LogMeta{}
 
 			jobEntry.inOffset.Stats.FullMetaRead += int64(len(rs.Items))
 			// hlog.Printf("info", "full-pull meta count %d", len(rs.Items))
@@ -406,7 +409,7 @@ func (it *dbServer) jobDatabaseTransferSetup() error {
 			if !it.isClosed() {
 				if len(rs.Items) > 0 {
 					jobEntry.inOffset.KeyOffset = rs.Items[len(rs.Items)-1].Key
-				} else {
+				} else if rs.NotFound() || !rs.NextResultSet {
 					jobEntry.inOffset.FullScan = false
 					jobEntry.inOffset.KeyOffset = nil
 				}

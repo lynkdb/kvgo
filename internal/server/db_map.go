@@ -599,15 +599,27 @@ func (it *dbMap) lookupByRange(lowerKey, upperKey []byte, rev bool) []*dbMapSele
 
 			if len(selectShards) == 0 {
 
-				if bytes.Compare(lowerKey, shard.LowerKey) < 0 {
+				if next != nil && len(next.LowerKey) > 0 && bytes.Compare(lowerKey, next.LowerKey) >= 0 {
 					continue
+				}
+
+				if len(shard.LowerKey) > 0 {
+					if rev {
+						if bytes.Compare(shard.LowerKey, upperKey) >= 0 {
+							break
+						}
+					} else if bytes.Compare(shard.LowerKey, upperKey) > 0 {
+						break
+					}
 				}
 
 				selectShard = it._hitShardConv(shard)
 
 			} else {
 
-				if len(shard.LowerKey) == 0 || bytes.Compare(shard.LowerKey, upperKey) <= 0 {
+				if len(shard.LowerKey) == 0 ||
+					(!rev && bytes.Compare(shard.LowerKey, upperKey) <= 0) ||
+					(rev && bytes.Compare(shard.LowerKey, upperKey) < 0) {
 					selectShard = it._hitShardConv(shard)
 				} else {
 					break

@@ -623,26 +623,75 @@ func (it *dbServer) apiRange(
 		rs    = &kvapi.ResultSet{}
 		limit = req.Limit
 	)
+	if limit > kvapi.Service_Range_MaxLimit {
+		limit = kvapi.Service_Range_MaxLimit
+	} else if limit < 1 {
+		limit = 1
+	}
 
-	for _, selectShard := range selectShards {
+	for idx, selectShard := range selectShards {
 		if len(selectShard.replicas) == 0 {
 			return newResultSetWithServerError("shard in pending")
 		}
-		if bytes.Compare(selectShard.lowerKey, req.LowerKey) < 0 {
-			selectShard.lowerKey = bytesClone(req.LowerKey)
+
+		var (
+			lower          = bytesClone(selectShard.lowerKey)
+			upper          = bytesClone(selectShard.upperKey)
+			lowerInclusive bool
+			upperExclusive bool
+		)
+
+		if req.Revert {
+			lowerInclusive = true
+			upperExclusive = true
+			if bytes.Compare(lower, req.LowerKey) < 0 {
+				lower = bytesClone(req.LowerKey)
+			}
+			if len(upper) == 0 || bytes.Compare(upper, req.UpperKey) > 0 {
+				upper = bytesClone(req.UpperKey)
+			}
+		} else {
+			if bytes.Compare(lower, req.LowerKey) <= 0 {
+				lower = bytesClone(req.LowerKey)
+				lowerInclusive = false
+			} else {
+				lowerInclusive = true
+			}
+
+			if len(upper) == 0 || bytes.Compare(req.UpperKey, upper) < 0 {
+				upper = bytesClone(req.UpperKey)
+				upperExclusive = false
+			} else {
+				upperExclusive = true
+			}
 		}
-		if len(selectShard.upperKey) == 0 || bytes.Compare(selectShard.upperKey, req.UpperKey) > 0 {
-			selectShard.upperKey = bytesClone(req.UpperKey)
-		}
-		rs2 := selectShard.replicas[0].Range(&kvapi.RangeRequest{
-			LowerKey: selectShard.lowerKey,
-			UpperKey: selectShard.upperKey,
+
+		subReq := &kvapi.RangeRequest{
+			LowerKey: lower,
+			UpperKey: upper,
 			Attrs:    req.Attrs,
 			Revert:   req.Revert,
 			Limit:    limit,
-		})
+		}
+
+		var rs2 *kvapi.ResultSet
+		for _, rep := range selectShard.replicas {
+			rs2 = rep.rangeWithBounds(subReq, lowerInclusive, upperExclusive)
+			if rs2.OK() || rs2.NotFound() {
+				break
+			}
+		}
+		if rs2 == nil {
+			return newResultSetWithServerError("shard in pending")
+		}
 		if !rs2.OK() && !rs2.NotFound() {
-			return rs
+			return rs2
+		}
+		if rs2.MaxVersion > rs.MaxVersion {
+			rs.MaxVersion = rs2.MaxVersion
+		}
+		if rs2.NextResultSet {
+			rs.NextResultSet = true
 		}
 		if len(rs2.Items) > 0 {
 			for _, item := range rs2.Items {
@@ -651,6 +700,9 @@ func (it *dbServer) apiRange(
 			rs.Items = append(rs.Items, rs2.Items...)
 			limit -= int64(len(rs2.Items))
 			if limit <= 0 {
+				if idx+1 < len(selectShards) {
+					rs.NextResultSet = true
+				}
 				break
 			}
 		}
